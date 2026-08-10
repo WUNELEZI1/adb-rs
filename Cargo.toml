@@ -1,0 +1,47 @@
+[package]
+name = "adb-rs"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-Rust ADB client and server implementation (no adb.exe dependency)"
+license = "MIT OR Apache-2.0"
+default-run = "adb-rs"
+
+[[bin]]
+name = "adb-rs"
+path = "src/main.rs"
+
+[dependencies]
+# USB device communication (WinUSB / libusb backend). The `tokio` feature is
+# REQUIRED: without it `nusb`'s async shims (`list_devices`/`open`/
+# `claim_interface`) panic with "Awaiting blocking syscall without an async
+# runtime" when polled under a tokio runtime.
+nusb = { version = "0.2.7", features = ["tokio"] }
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+# Command-line parsing
+clap = { version = "4.5", features = ["derive"] }
+# Error handling
+anyhow = "1.0"
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# RSA authentication. Pinned to the 0.10.0 release candidate (latest line; no
+# stable 0.10 yet). Default features (`std` + `encoding`) bring in pkcs1/pkcs8/
+# spki for DER support. SHA1 signing does NOT need an rsa feature: `SigningKey`
+# is generic over any `Digest + AssociatedOid`, so the direct `sha1` dep below
+# supplies `sha1::Sha1`.
+rsa = "=0.10.0-rc.18"
+# PEM load/save for PKCS#1 / PKCS#8 keys. rsa 0.10 has no top-level `pem` feature
+# (it pulls in pkcs1/pkcs8 via `encoding` without their `pem` sub-feature), so we
+# enable PEM here directly. pkcs1 is currently only published as 0.8.0-rc.4.
+pkcs1 = { version = "0.8.0-rc.4", features = ["pem"] }
+pkcs8 = { version = "0.11", features = ["pem"] }
+# RSA's big-integer backend (used only to rebuild a legacy hex-format key).
+crypto-bigint = "0.7"
+# SHA1 (ADB RSA auth token signing). 0.11 is stable; `oid` feature is default-on,
+# which `rsa::pkcs1v15::SigningKey<Sha1>` requires for its `AssociatedOid` bound.
+sha1 = "0.11"
+# Hex encoding
+hex = "0.4"
+# RNG (RSA key generation / signature blinding). 0.10 is stable.
+rand = "0.10"

@@ -1,0 +1,36 @@
+//! CLI command implementations. Each module maps a subcommand onto the
+//! appropriate client/server interaction.
+
+pub mod devices;
+pub mod exec;
+pub mod forward;
+pub mod install;
+pub mod logcat;
+pub mod pull;
+pub mod push;
+pub mod reboot;
+pub mod root;
+pub mod shell;
+
+use anyhow::Result;
+
+use crate::client::AdbClient;
+
+/// Resolve the target device serial: explicit `-s`, else a single online device.
+pub async fn resolve_serial(client: &mut AdbClient, specified: Option<&str>) -> Result<String> {
+    if let Some(s) = specified {
+        return Ok(s.to_string());
+    }
+    let data = client.host_command("host:devices").await?;
+    let text = String::from_utf8_lossy(&data);
+    let online: Vec<String> = text
+        .lines()
+        .filter(|l| l.ends_with("device"))
+        .filter_map(|l| l.split('\t').next().map(|s| s.to_string()))
+        .collect();
+    match online.len() {
+        0 => anyhow::bail!("no devices/emulators found"),
+        1 => Ok(online[0].clone()),
+        _ => anyhow::bail!("multiple devices; please specify -s <serial>"),
+    }
+}

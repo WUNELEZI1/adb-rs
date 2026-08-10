@@ -1,0 +1,110 @@
+//! ADB client: connects to the local `adb-rs` server (auto-starting it if
+//! absent) and speaks the `host:` / `transport:` / device-service protocol.
+
+use std::process::Command;
+
+use anyhow::{Context, Result};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::server::packet::{encode_local, read_local_message};
+use crate::server::ADB_SERVER_PORT;
+
+/// A connection to the local ADB server.
+pub struct AdbClient {
+    stream: Option<TcpStream>,
+}
+
+impl AdbClient {
+    /// Connect to the local server, launching it if it is not already running.
+    pub async fn connect() -> Result<Self> {
+        match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).await {
+            Ok(s) => Ok(Self { stream: Some(s) }),
+            Err(_) => {
+                let exe = std::env::current_exe().context("locate current executable")?;
+                // Launch our own binary in server mode.
+                let _ = Command::new(&exe).arg("server").spawn();
+                let mut last = None;
+                for _ in 0..25 {
+                    match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).await {
+                        Ok(s) => return Ok(Self { stream: Some(s) }),
+                        Err(e) => {
+                            last = Some(e);
+                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        }
+                    }
+                }
+                Err(last
+                    .map(|e| anyhow::anyhow!("failed to start/connect adb server: {e}"))
+                    .unwrap_or_else(|| anyhow::anyhow!("failed to start adb server")))
+            }
+        }
+    }
+
+    /// Send a `host:` command and return the OKAY payload (or fail).
+    pub async fn host_command(&mut self, service: &str) -> Result<Vec<u8>> {
+        let stream = self.stream.as_mut().unwrap();
+        stream.write_all(&encode_local(service.as_bytes())).await?;
+        stream.flush().await?;
+        let (ok, data) = read_status(stream).await?;
+        if !ok {
+            anyhow::bail!("adb: {}", String::from_utf8_lossy(&data));
+        }
+        Ok(data)
+    }
+
+    /// Select a device transport. After this, the socket expects exactly one
+    /// device-service message, then switches to raw device streaming.
+    pub async fn transport(&mut self, serial: &str) -> Result<()> {
+        let stream = self.stream.as_mut().unwrap();
+        stream
+            .write_all(&encode_local(format!("host:transport:{serial}").as_bytes()))
+            .await?;
+        stream.flush().await?;
+        let mut s = [0u8; 4];
+        stream
+            .read_exact(&mut s)
+            .await
+            .context("adb server closed the connection unexpectedly (is another adb daemon occupying port 5037?)")?;
+        if &s == b"OKAY" {
+            Ok(())
+        } else if &s == b"FAIL" {
+            let msg = read_local_message(stream).await?;
+            anyhow::bail!("adb: {}", String::from_utf8_lossy(&msg))
+        } else {
+            anyhow::bail!("adb: bad status from server")
+        }
+    }
+
+    /// Send the device-service request (after [`transport`]). The socket then
+    /// carries raw device bytes.
+    pub async fn open_device_service(&mut self, service: &str) -> Result<()> {
+        let stream = self.stream.as_mut().unwrap();
+        stream.write_all(&encode_local(service.as_bytes())).await?;
+        stream.flush().await?;
+        Ok(())
+    }
+
+    /// Take ownership of the underlying socket (for raw proxying).
+    pub fn into_stream(&mut self) -> TcpStream {
+        self.stream.take().expect("stream already taken")
+    }
+}
+
+/// Read a 4-byte status (`OKAY`/`FAIL`) and, for OKAY, the following payload.
+async fn read_status(stream: &mut TcpStream) -> Result<(bool, Vec<u8>)> {
+    let mut s = [0u8; 4];
+    stream
+        .read_exact(&mut s)
+        .await
+        .context("adb server closed the connection unexpectedly (is another adb daemon occupying port 5037?)")?;
+    if &s == b"OKAY" {
+        let data = read_local_message(stream).await?;
+        Ok((true, data))
+    } else if &s == b"FAIL" {
+        let data = read_local_message(stream).await?;
+        Ok((false, data))
+    } else {
+        anyhow::bail!("adb: bad status {:?}", s)
+    }
+}

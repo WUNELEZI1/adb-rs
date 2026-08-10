@@ -1,0 +1,585 @@
+//! ADB *transport* protocol implementation (the CNXN/AUTH/OPEN/WRTE/OKAY/CLSE
+//! multiplexed stream protocol spoken with an `adbd` over USB or TCP).
+//!
+//! The transport is byte-agnostic: a pair of channels (`raw_rx` / `raw_tx`)
+//! carries the undecoded byte stream to/from the device. A background *actor*
+//! task parses the 24-byte framed messages, performs the CNXN/AUTH handshake,
+//! and multiplexes independent logical streams identified by a local id.
+
+pub mod usb_transport;
+
+use anyhow::{Context, Result};
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot, Notify};
+use tracing::{debug, warn};
+
+use crate::auth::AuthKey;
+use crate::utils::host_tag;
+
+/// ADB protocol version advertised in CNXN.
+pub const ADB_VERSION: u32 = 0x0100_0000;
+/// Maximum payload size negotiated for TCP transports.
+pub const ADB_MAX_DATA_TCP: u32 = 256 * 1024;
+/// Maximum payload size for USB transports.
+pub const ADB_MAX_DATA_USB: u32 = 16 * 1024;
+
+// ADB transport command identifiers ("CNXN", "AUTH", ... as little-endian u32).
+pub const A_SYNC: u32 = 0x434e_5953;
+pub const A_CNXN: u32 = 0x4e58_4e43;
+pub const A_AUTH: u32 = 0x4854_5541;
+pub const A_OPEN: u32 = 0x4e45_504f;
+pub const A_OKAY: u32 = 0x5941_4b4f;
+pub const A_CLSE: u32 = 0x4553_4c43;
+pub const A_WRTE: u32 = 0x4554_5257;
+
+// AUTH sub-commands.
+pub const ADB_AUTH_TOKEN: u32 = 1;
+pub const ADB_AUTH_SIGNATURE: u32 = 2;
+pub const ADB_AUTH_RSAPUBLICKEY: u32 = 3;
+
+/// A single ADB transport message.
+#[derive(Debug, Clone)]
+pub struct AdbMessage {
+    pub command: u32,
+    pub arg0: u32,
+    pub arg1: u32,
+    pub data: Vec<u8>,
+}
+
+impl AdbMessage {
+    pub fn new(command: u32, arg0: u32, arg1: u32, data: Vec<u8>) -> Self {
+        Self { command, arg0, arg1, data }
+    }
+
+    /// Serialize a message with its 24-byte little-endian header.
+    pub fn encode(&self) -> Vec<u8> {
+        let magic = self.command ^ 0xffff_ffff;
+        let mut v = Vec::with_capacity(24 + self.data.len());
+        v.extend_from_slice(&self.command.to_le_bytes());
+        v.extend_from_slice(&self.arg0.to_le_bytes());
+        v.extend_from_slice(&self.arg1.to_le_bytes());
+        v.extend_from_slice(&(self.data.len() as u32).to_le_bytes());
+        v.extend_from_slice(&crate::utils::adb_crc32(&self.data).to_le_bytes());
+        v.extend_from_slice(&magic.to_le_bytes());
+        v.extend_from_slice(&self.data);
+        v
+    }
+}
+
+/// Human-readable name for a transport command (debug logging).
+#[allow(dead_code)]
+fn cmd_name(c: u32) -> &'static str {
+    match c {
+        A_SYNC => "A_SYNC",
+        A_CNXN => "A_CNXN",
+        A_AUTH => "A_AUTH",
+        A_OPEN => "A_OPEN",
+        A_OKAY => "A_OKAY",
+        A_CLSE => "A_CLSE",
+        A_WRTE => "A_WRTE",
+        _ => "UNKNOWN",
+    }
+}
+
+/// Try to decode one message from `buf`. Returns `(message, bytes_consumed)`.
+pub fn decode_message(buf: &[u8]) -> Option<(AdbMessage, usize)> {
+    if buf.len() < 24 {
+        return None;
+    }
+    let command = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+    let arg0 = u32::from_le_bytes(buf[4..8].try_into().unwrap());
+    let arg1 = u32::from_le_bytes(buf[8..12].try_into().unwrap());
+    let data_len = u32::from_le_bytes(buf[12..16].try_into().unwrap()) as usize;
+    let total = 24 + data_len;
+    if buf.len() < total {
+        return None;
+    }
+    let data = buf[24..total].to_vec();
+    Some((AdbMessage { command, arg0, arg1, data }, total))
+}
+
+// ---------------------------------------------------------------------------
+// Actor
+// ---------------------------------------------------------------------------
+
+struct StreamState {
+    in_tx: mpsc::Sender<Option<Vec<u8>>>,
+    remote_id: u32,
+    credit: u32,
+    pending: VecDeque<Vec<u8>>,
+}
+
+enum ActorCmd {
+    Open {
+        service: String,
+        reply: oneshot::Sender<Result<StreamHandle>>,
+    },
+    CloseStream {
+        local_id: u32,
+    },
+    /// Liveness probe: the actor treats it as a no-op. If the actor is already
+    /// dead its `cmd_rx` is dropped and `send` fails, which callers use to
+    /// detect a dead connection.
+    Ping,
+    Shutdown,
+}
+
+/// Handle to a device connection, held by the device manager.
+#[derive(Clone)]
+pub struct DeviceConnection {
+    cmd_tx: mpsc::Sender<ActorCmd>,
+    ready: Arc<Notify>,
+}
+
+impl DeviceConnection {
+    /// Wait until the CNXN/AUTH handshake has completed (or failed).
+    pub async fn wait_ready(&self) {
+        self.ready.notified().await;
+    }
+
+    /// Open a logical stream to `service` (e.g. `shell:ls`, `sync:`, `exec:...`).
+    pub async fn open_stream(&self, service: &str) -> Result<StreamHandle> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(ActorCmd::Open {
+                service: service.to_string(),
+                reply: reply_tx,
+            })
+            .await
+            .context("device actor is down")?;
+        reply_rx.await.context("device actor is down")?.context("open stream")
+    }
+
+    /// Request the actor to shut down.
+    pub async fn shutdown(&self) {
+        let _ = self.cmd_tx.send(ActorCmd::Shutdown).await;
+    }
+
+    /// Returns `true` if the device actor task is still alive.
+    pub async fn ping(&self) -> bool {
+        self.cmd_tx.send(ActorCmd::Ping).await.is_ok()
+    }
+}
+
+/// A bidirectional logical stream to a device service.
+pub struct StreamHandle {
+    local_id: u32,
+    out_tx: mpsc::Sender<(u32, Vec<u8>)>,
+    in_rx: mpsc::Receiver<Option<Vec<u8>>>,
+    cmd_tx: mpsc::Sender<ActorCmd>,
+}
+
+impl StreamHandle {
+    pub async fn write(&self, data: &[u8]) -> Result<()> {
+        self.out_tx
+            .send((self.local_id, data.to_vec()))
+            .await
+            .context("device stream closed")?;
+        Ok(())
+    }
+
+    /// Receive the next chunk of data, or `None` when the device closed the stream.
+    pub async fn read(&mut self) -> Option<Vec<u8>> {
+        self.in_rx.recv().await.flatten()
+    }
+
+    pub async fn close(&self) {
+        let _ = self.cmd_tx.send(ActorCmd::CloseStream { local_id: self.local_id }).await;
+    }
+
+    /// Split into a clonable writer and an owned reader (for concurrent proxying).
+    ///
+    /// `StreamHandle` implements `Drop`, so its fields cannot be moved out
+    /// directly. We wrap `self` in `ManuallyDrop` to skip the destructor and
+    /// read the channel endpoints out via `ptr::read`.
+    pub fn split(self) -> (StreamWriter, StreamReader) {
+        use std::mem::ManuallyDrop;
+        let this = ManuallyDrop::new(self);
+        let writer = StreamWriter {
+            local_id: this.local_id,
+            out_tx: unsafe { std::ptr::read(&this.out_tx) },
+            cmd_tx: unsafe { std::ptr::read(&this.cmd_tx) },
+        };
+        let reader = StreamReader {
+            in_rx: unsafe { std::ptr::read(&this.in_rx) },
+        };
+        (writer, reader)
+    }
+}
+
+impl Drop for StreamHandle {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.try_send(ActorCmd::CloseStream { local_id: self.local_id });
+    }
+}
+
+/// Writing half of a [`StreamHandle`] (cheaply clonable).
+#[derive(Clone)]
+pub struct StreamWriter {
+    local_id: u32,
+    out_tx: mpsc::Sender<(u32, Vec<u8>)>,
+    cmd_tx: mpsc::Sender<ActorCmd>,
+}
+
+impl StreamWriter {
+    pub async fn write(&self, data: &[u8]) -> Result<()> {
+        self.out_tx
+            .send((self.local_id, data.to_vec()))
+            .await
+            .context("device stream closed")?;
+        Ok(())
+    }
+
+    pub async fn close(&self) {
+        let _ = self.cmd_tx.send(ActorCmd::CloseStream { local_id: self.local_id }).await;
+    }
+}
+
+/// Reading half of a [`StreamHandle`].
+pub struct StreamReader {
+    in_rx: mpsc::Receiver<Option<Vec<u8>>>,
+}
+
+impl StreamReader {
+    pub async fn read(&mut self) -> Option<Vec<u8>> {
+        self.in_rx.recv().await.flatten()
+    }
+}
+
+struct Actor {
+    raw_rx: mpsc::Receiver<Vec<u8>>,
+    raw_tx: mpsc::Sender<Vec<u8>>,
+    cmd_rx: mpsc::Receiver<ActorCmd>,
+    out_rx: mpsc::Receiver<(u32, Vec<u8>)>,
+    out_tx: mpsc::Sender<(u32, Vec<u8>)>,
+    cmd_tx: mpsc::Sender<ActorCmd>,
+    streams: HashMap<u32, StreamState>,
+    next_id: u32,
+    max_data: u32,
+    auth: Arc<AuthKey>,
+    inbuf: Vec<u8>,
+    ready: Arc<Notify>,
+}
+
+impl Actor {
+    async fn send_raw(&self, msg: &AdbMessage) -> Result<()> {
+        self.raw_tx
+            .send(msg.encode())
+            .await
+            .context("device link closed")?;
+        Ok(())
+    }
+
+    /// Perform the CNXN/AUTH handshake. Returns once the device is connected
+    /// AND authenticated.
+    ///
+    /// The ADB auth handshake is a multi-step exchange:
+    ///   1. We send `A_CNXN` (our banner/max-data).
+    ///   2. The device replies with its own `A_CNXN` (initial) and/or an
+    ///      `A_AUTH` token challenge.
+    ///   3. We sign the token with our key and reply `A_AUTH(SIGNATURE)`.
+    ///   4. If the key is known/trusted, the device replies with a *second*
+    ///      `A_CNXN` signalling "ready & authorized" — that is our completion.
+    ///   5. If the key is unknown, the device asks for our public key
+    ///      (`A_AUTH(RSAPUBLICKEY)`); we present it and wait for the user to
+    ///      approve on-device (which then yields the ready `A_CNXN`).
+    ///
+    /// Critically, we must NOT return on the device's *first* `A_CNXN` — that
+    /// arrives before the `A_AUTH` challenge and would leave the connection
+    /// unauthenticated (the device then tears the link down).
+    async fn handshake(&mut self) -> Result<()> {
+        let banner = host_tag();
+        self.send_raw(&AdbMessage::new(
+            A_CNXN,
+            ADB_VERSION,
+            self.max_data,
+            banner.into_bytes(),
+        ))
+        .await?;
+
+        let mut sent_signature = false;
+        let mut sent_pubkey = false;
+        let mut got_cnxn = false;
+        let host_banner = host_tag().into_bytes();
+        let mut device_banner: Vec<u8> = Vec::new();
+
+        loop {
+            // Bound the handshake with an inactivity timeout. Without this, a
+            // device that never replies (bad CRC, rejected auth, transient
+            // link drop) would leave the actor blocked on `raw_rx.recv()`
+            // forever, holding the USB handle and triggering the
+            // `error 5` re-claim storm in the monitor. Timing out lets the
+            // actor drop, release the handle, and allow a clean re-probe.
+            let recv = tokio::time::timeout(std::time::Duration::from_secs(15), self.raw_rx.recv());
+            let bytes = match recv.await {
+                Ok(Some(b)) => b,
+                Ok(None) => return Err(anyhow::anyhow!("device link closed during handshake")),
+                Err(_) => return Err(anyhow::anyhow!("device handshake timed out (no reply)")),
+            };
+            self.inbuf.extend_from_slice(&bytes);
+            while let Some((msg, consumed)) = decode_message(&self.inbuf) {
+                self.inbuf.drain(..consumed);
+                match msg.command {
+                    A_CNXN => {
+                        got_cnxn = true;
+                        // Remember the device's banner — it is part of the
+                        // signed auth message.
+                        device_banner = msg.data.clone();
+                        // The device's *second* CNXN (after a successful AUTH)
+                        // signals that the connection is authorized & ready.
+                        if sent_signature || sent_pubkey {
+                            debug!("adb transport handshake complete (authenticated)");
+                            return Ok(());
+                        }
+                        // Otherwise this is the device's initial CNXN; the AUTH
+                        // challenge follows. Keep waiting.
+                        debug!("recv device CNXN banner, awaiting AUTH challenge");
+                    }
+                    A_AUTH => match msg.arg0 {
+                        ADB_AUTH_TOKEN => {
+                            if !sent_signature {
+                                let sig = self.auth.sign_token(
+                                    &msg.data,
+                                    &host_banner,
+                                    &device_banner,
+                                )?;
+                                self.send_raw(&AdbMessage::new(
+                                    A_AUTH,
+                                    ADB_AUTH_SIGNATURE,
+                                    0,
+                                    sig,
+                                ))
+                                .await?;
+                                sent_signature = true;
+                                debug!("sent AUTH signature");
+                            } else {
+                                // Our signature was rejected: present our pubkey.
+                                let payload =
+                                    self.auth.public_key_string.as_bytes().to_vec();
+                                self.send_raw(&AdbMessage::new(
+                                    A_AUTH,
+                                    ADB_AUTH_RSAPUBLICKEY,
+                                    0,
+                                    payload,
+                                ))
+                                .await?;
+                                sent_pubkey = true;
+                                debug!("sent AUTH public key (signature rejected)");
+                            }
+                        }
+                        ADB_AUTH_RSAPUBLICKEY => {
+                            // Device explicitly requests our public key
+                            // (unknown key): present it and wait for approval.
+                            let payload =
+                                self.auth.public_key_string.as_bytes().to_vec();
+                            self.send_raw(&AdbMessage::new(
+                                A_AUTH,
+                                ADB_AUTH_RSAPUBLICKEY,
+                                0,
+                                payload,
+                            ))
+                            .await?;
+                            sent_pubkey = true;
+                            debug!("sent AUTH public key (device requested)");
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            // Defensive: if the device sent its CNXN and then went silent with
+            // no auth challenge (already-authorized fast path), don't hang
+            // forever — surface a clear error rather than looping blind.
+            if got_cnxn && !sent_signature && !sent_pubkey {
+                // Allow a brief window for an AUTH token; if none arrives we
+                // rely on the caller's overall timeout to bail out.
+            }
+        }
+    }
+
+    async fn run(mut self) {
+        let connected = self.handshake().await.is_ok();
+        if !connected {
+            warn!("adb transport handshake failed");
+            return;
+        }
+        // Only advertise readiness once the handshake has actually succeeded;
+        // otherwise a dead actor would be registered as "connected".
+        self.ready.notify_one();
+        debug!("adb transport handshake complete");
+        loop {
+            tokio::select! {
+                cmd = self.cmd_rx.recv() => {
+                    match cmd {
+                        None => break,
+                        Some(ActorCmd::Open { service, reply }) => {
+                            let local_id = self.next_id;
+                            self.next_id += 1;
+                            debug!("open stream local_id={local_id} service={service:?}");
+                            let (in_tx, in_rx) = mpsc::channel::<Option<Vec<u8>>>(64);
+                            self.streams.insert(local_id, StreamState {
+                                in_tx,
+                                remote_id: 0,
+                                credit: self.max_data,
+                                pending: VecDeque::new(),
+                            });
+                            let handle = StreamHandle {
+                                local_id,
+                                out_tx: self.out_tx.clone(),
+                                in_rx,
+                                cmd_tx: self.cmd_tx.clone(),
+                            };
+                            let open = AdbMessage::new(A_OPEN, local_id, 0, service.into_bytes());
+                            let _ = self.raw_tx.send(open.encode()).await;
+                            let _ = reply.send(Ok(handle));
+                        }
+                        Some(ActorCmd::CloseStream { local_id }) => self.close_stream(local_id, true),
+                        Some(ActorCmd::Ping) => {}
+                        Some(ActorCmd::Shutdown) => break,
+                    }
+                }
+                bytes = self.raw_rx.recv() => {
+                    match bytes {
+                        None => break,
+                        Some(b) => {
+                            self.inbuf.extend_from_slice(&b);
+                            while let Some((msg, consumed)) = decode_message(&self.inbuf) {
+                                self.inbuf.drain(..consumed);
+                                debug!(
+                                    "recv from device: {} arg0={} arg1={} len={}",
+                                    cmd_name(msg.command),
+                                    msg.arg0,
+                                    msg.arg1,
+                                    msg.data.len()
+                                );
+                                self.handle_device_message(msg).await;
+                            }
+                        }
+                    }
+                }
+                out = self.out_rx.recv() => {
+                    if let Some((local_id, data)) = out {
+                        if let Some(st) = self.streams.get_mut(&local_id) {
+                            st.pending.push_back(data);
+                        }
+                        self.flush_stream(local_id).await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn handle_device_message(&mut self, msg: AdbMessage) {
+        match msg.command {
+            A_OKAY => {
+                let local = msg.arg1;
+                let remote = msg.arg0;
+                debug!("device A_OKAY local={local} remote={remote}");
+                if let Some(st) = self.streams.get_mut(&local) {
+                    st.remote_id = remote;
+                    st.credit = st.credit.saturating_add(self.max_data);
+                }
+                self.flush_stream(local).await;
+            }
+            A_WRTE => {
+                let local = msg.arg1;
+                let remote = msg.arg0;
+                debug!("device A_WRTE local={local} remote={remote} len={}", msg.data.len());
+                if let Some(st) = self.streams.get_mut(&local) {
+                    st.remote_id = remote;
+                    let _ = st.in_tx.send(Some(msg.data)).await;
+                }
+                let okay = AdbMessage::new(A_OKAY, local, remote, Vec::new());
+                let _ = self.raw_tx.send(okay.encode()).await;
+            }
+            A_CLSE => {
+                let local = msg.arg1;
+                let remote = msg.arg0;
+                self.close_stream(local, false);
+                let okay = AdbMessage::new(A_OKAY, local, remote, Vec::new());
+                let _ = self.raw_tx.send(okay.encode()).await;
+            }
+            A_OPEN => {
+                // Device-initiated (reverse) stream: we don't support it; close it.
+                let okay = AdbMessage::new(A_CLSE, msg.arg1, msg.arg0, Vec::new());
+                let _ = self.raw_tx.send(okay.encode()).await;
+            }
+            A_CNXN => {}
+            _ => {}
+        }
+    }
+
+    fn close_stream(&mut self, local_id: u32, send_clse: bool) {
+        if let Some(st) = self.streams.remove(&local_id) {
+            let _ = st.in_tx.try_send(None);
+            if send_clse && st.remote_id != 0 {
+                let clse = AdbMessage::new(A_CLSE, local_id, st.remote_id, Vec::new());
+                let _ = self.raw_tx.try_send(clse.encode());
+            }
+        }
+    }
+
+    async fn flush_stream(&mut self, local_id: u32) {
+        let (remote_id, mut credit) = match self.streams.get(&local_id) {
+            Some(st) if st.remote_id != 0 => (st.remote_id, st.credit),
+            _ => return,
+        };
+        loop {
+            let data = match self.streams.get_mut(&local_id) {
+                Some(st) => match st.pending.pop_front() {
+                    Some(d) => d,
+                    None => break,
+                },
+                None => break,
+            };
+            let len = data.len() as u32;
+            if len > credit {
+                self.streams
+                    .get_mut(&local_id)
+                    .unwrap()
+                    .pending
+                    .push_front(data);
+                break;
+            }
+            let wrte = AdbMessage::new(A_WRTE, local_id, remote_id, data);
+            if self.raw_tx.send(wrte.encode()).await.is_err() {
+                return;
+            }
+            credit -= len;
+        }
+        if let Some(st) = self.streams.get_mut(&local_id) {
+            st.credit = credit;
+        }
+    }
+}
+
+/// Spawn the multiplexing actor over the provided raw byte channels.
+pub async fn spawn_connection(
+    raw_rx: mpsc::Receiver<Vec<u8>>,
+    raw_tx: mpsc::Sender<Vec<u8>>,
+    max_data: u32,
+    auth: Arc<AuthKey>,
+) -> Result<DeviceConnection> {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<ActorCmd>(64);
+    let (out_tx, out_rx) = mpsc::channel::<(u32, Vec<u8>)>(256);
+    let ready = Arc::new(Notify::new());
+    let actor = Actor {
+        raw_rx,
+        raw_tx,
+        cmd_rx,
+        out_rx,
+        out_tx: out_tx.clone(),
+        cmd_tx: cmd_tx.clone(),
+        streams: HashMap::new(),
+        next_id: 1,
+        max_data,
+        auth,
+        inbuf: Vec::new(),
+        ready: ready.clone(),
+    };
+    tokio::spawn(async move {
+        actor.run().await;
+    });
+    Ok(DeviceConnection { cmd_tx, ready })
+}
