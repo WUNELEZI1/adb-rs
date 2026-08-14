@@ -318,15 +318,17 @@ impl Actor {
             };
             self.inbuf.extend_from_slice(&bytes);
             debug!(
-                "handshake recv {} bytes (inbuf len {})",
+                "handshake recv {} bytes (inbuf len {}): {}",
                 bytes.len(),
-                self.inbuf.len()
+                self.inbuf.len(),
+                hex_dump(&bytes)
             );
             while let Some((msg, consumed)) = decode_message(&self.inbuf) {
                 self.inbuf.drain(..consumed);
                 debug!(
-                    "handshake decoded cmd={:#x} arg0={} arg1={} len={}",
-                    msg.command, msg.arg0, msg.arg1, msg.data.len()
+                    "handshake decoded cmd={:#x} arg0={} arg1={} len={} data={}",
+                    msg.command, msg.arg0, msg.arg1, msg.data.len(),
+                    hex_dump(&msg.data)
                 );
                 match msg.command {
                     A_CNXN => {
@@ -550,6 +552,21 @@ impl Actor {
             st.credit = credit;
         }
     }
+}
+
+/// Compact hex dump for debug logging (groups bytes into pairs).
+fn hex_dump(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 3);
+    for (i, byte) in b.iter().enumerate() {
+        if i > 0 && i % 16 == 0 {
+            s.push(' ');
+        }
+        s.push_str(&format!("{byte:02x}"));
+        if i % 2 == 1 {
+            s.push(' ');
+        }
+    }
+    s.trim_end().to_string()
 }
 
 /// Spawn the multiplexing actor over the provided raw byte channels.

@@ -17,7 +17,11 @@ use crate::transport::{spawn_connection, DeviceConnection, ADB_MAX_DATA_USB};
 
 const ADB_CLASS: u8 = 255;
 const ADB_SUBCLASS: u8 = 66;
-const ADB_PROTOCOL: u8 = 1;
+// ADB interface protocol is normally 1, but some devices (e.g. MediaTek
+// gadgets) report 0 or other non-1 values on the same 255/66 interface.
+// Subclass 0x42 under vendor class 0xFF is the unambiguous Android ADB marker,
+// so we match on class+subclass and accept any protocol — mirroring what
+// adb.exe does on these devices.
 
 /// A discovered ADB USB device.
 pub struct UsbDevice {
@@ -33,11 +37,13 @@ pub struct UsbDevice {
 /// `nusb`'s descriptor probe can transiently fail on some devices (observed
 /// with MediaTek composite gadgets: `IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_
 /// CONNECTION` returns ERROR_GEN_FAILURE and the ADB interface is reported
-/// with class 0 instead of 255/66/1). We retry the whole enumeration a few
-/// times so a single flaky pass doesn't make the device disappear.
+/// with class 0 instead of 255/66). We retry the whole enumeration many times
+/// so a flaky window doesn't make the device disappear — the device alternates
+/// between a good probe (interface class 255/66) and a failed one (class 0),
+/// so riding out the bad window is all we need.
 pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
     let mut last = Vec::new();
-    for attempt in 0..5u32 {
+    for attempt in 0..12u32 {
         let mut out = Vec::new();
         let devices = nusb::list_devices()
             .await
@@ -64,7 +70,7 @@ pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
                 );
             }
             let iface = info.interfaces().find(|i| {
-                i.class() == ADB_CLASS && i.subclass() == ADB_SUBCLASS && i.protocol() == ADB_PROTOCOL
+                i.class() == ADB_CLASS && i.subclass() == ADB_SUBCLASS
             });
             if let Some(iface) = iface {
                 // Capture everything we need before moving the owning `DeviceInfo`.
@@ -92,7 +98,7 @@ pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
             break;
         }
         // Brief pause before retrying the flaky probe.
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     Ok(last)
 }

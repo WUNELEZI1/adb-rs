@@ -14,6 +14,9 @@ pub enum HostService {
     TransportLocal,
     Forward(String),
     GetState(String),
+    /// Identity probe: only `adb-rs` answers this. Lets the client confirm the
+    /// daemon on port 5037 is ours and not a foreign `adb.exe`.
+    Probe,
 }
 
 /// Parse a `host:` prefixed service string into a [`HostService`].
@@ -37,6 +40,8 @@ pub fn parse_host(service: &str) -> Option<HostService> {
                 HostService::Forward(rest.to_string())
             } else if let Some(rest) = s.strip_prefix("get-state:") {
                 HostService::GetState(rest.to_string())
+            } else if s == "adb-rs" {
+                HostService::Probe
             } else {
                 return None;
             }

@@ -115,6 +115,11 @@ pub async fn handle_connection(
                     .unwrap_or("offline");
                 write_okay_data(&mut stream, state.as_bytes()).await?;
             }
+            HostService::Probe => {
+                // Identity probe: report that this is adb-rs so the client can
+                // reject a foreign adb daemon occupying port 5037.
+                write_okay_data(&mut stream, b"adb-rs").await?;
+            }
         }
     }
     Ok(())

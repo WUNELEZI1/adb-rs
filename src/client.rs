@@ -18,26 +18,66 @@ pub struct AdbClient {
 impl AdbClient {
     /// Connect to the local server, launching it if it is not already running.
     pub async fn connect() -> Result<Self> {
-        match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).await {
-            Ok(s) => Ok(Self { stream: Some(s) }),
+        let stream = match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).await {
+            Ok(s) => s,
             Err(_) => {
                 let exe = std::env::current_exe().context("locate current executable")?;
                 // Launch our own binary in server mode.
                 let _ = Command::new(&exe).arg("server").spawn();
                 let mut last = None;
+                let mut connected = None;
                 for _ in 0..25 {
                     match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).await {
-                        Ok(s) => return Ok(Self { stream: Some(s) }),
+                        Ok(s) => {
+                            connected = Some(s);
+                            break;
+                        }
                         Err(e) => {
                             last = Some(e);
                             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                         }
                     }
                 }
-                Err(last
-                    .map(|e| anyhow::anyhow!("failed to start/connect adb server: {e}"))
-                    .unwrap_or_else(|| anyhow::anyhow!("failed to start adb server")))
+                connected.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "failed to start/connect adb server: {}",
+                        last.map(|e| e.to_string()).unwrap_or_default()
+                    )
+                })?
             }
+        };
+        let mut client = Self { stream: Some(stream) };
+        // Verify the daemon on 5037 is *our* server, not a foreign `adb.exe`.
+        // Our client and Google's adb speak subtly different streams; talking to
+        // the wrong daemon produces confusing "early eof" errors and misattributed
+        // `devices` output. We probe a service only `adb-rs` answers.
+        client.ensure_our_server().await?;
+        Ok(client)
+    }
+
+    /// Confirm the connected daemon is `adb-rs` (not a foreign adb daemon).
+    async fn ensure_our_server(&mut self) -> Result<()> {
+        let stream = self.stream.as_mut().unwrap();
+        stream.write_all(&encode_local(b"host:adb-rs")).await?;
+        stream.flush().await?;
+        let mut status = [0u8; 4];
+        stream.read_exact(&mut status).await.context(
+            "the daemon on port 5037 closed the connection — another adb daemon \
+             (adb.exe) is likely occupying it",
+        )?;
+        if &status == b"OKAY" {
+            // Our server answered the probe; consume its payload and continue.
+            let _ = read_local_message(stream).await;
+            Ok(())
+        } else if &status == b"FAIL" {
+            let _ = read_local_message(stream).await;
+            anyhow::bail!(
+                "adb-rs server is not running — another adb daemon (adb.exe) is \
+                 occupying port 5037. Stop it first (e.g. `adb kill-server` or \
+                 `taskkill /F /IM adb.exe`) so adb-rs can start its own server."
+            )
+        } else {
+            anyhow::bail!("unexpected response from the daemon on port 5037")
         }
     }
 
