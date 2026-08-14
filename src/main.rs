@@ -68,6 +68,10 @@ enum Commands {
     /// (Internal) Run the adb-rs server. Not intended for direct use.
     #[command(hide = true)]
     Server,
+    /// (Internal) Connect to the first ADB USB device and run the transport
+    /// handshake in-process (no TCP server). Diagnostic only.
+    #[command(hide = true)]
+    UsbTest,
 }
 
 #[tokio::main]
@@ -101,6 +105,58 @@ async fn main() -> Result<()> {
                 }
             }
             server.abort();
+        }
+        Commands::UsbTest => {
+            let auth = Arc::new(AuthKey::load_or_generate(&adb_key_path())?);
+            let mut devices = Vec::new();
+            for attempt in 0..20 {
+                devices = transport::usb_transport::enumerate_usb().await?;
+                if !devices.is_empty() {
+                    break;
+                }
+                tracing::warn!("enumerate returned 0 ADB nodes (attempt {attempt}); retrying in 300ms");
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            if devices.is_empty() {
+                tracing::error!("no ADB USB devices found after retries");
+                return Ok(());
+            }
+            tracing::info!("found {} ADB USB device(s); connecting first", devices.len());
+            let dev = &devices[0];
+            match transport::usb_transport::connect_usb(dev, auth).await {
+                Ok((conn, serial)) => {
+                    tracing::info!("opened device; serial={serial}; waiting for handshake");
+                    conn.wait_ready().await;
+                    tracing::info!("handshake complete; running `echo handshake-ok` via shell");
+                    match conn.open_stream("shell:echo handshake-ok").await {
+                        Ok(mut stream) => {
+                            let mut buf = Vec::new();
+                            loop {
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_secs(5),
+                                    stream.read(),
+                                )
+                                .await
+                                {
+                                    Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
+                                    Ok(None) => break,
+                                    Err(_) => {
+                                        tracing::warn!("shell read timed out");
+                                        break;
+                                    }
+                                }
+                            }
+                            tracing::info!(
+                                "shell output: {:?}",
+                                String::from_utf8_lossy(&buf).trim_end()
+                            );
+                        }
+                        Err(e) => tracing::error!("open_stream failed: {e:#}"),
+                    }
+                    drop(conn);
+                }
+                Err(e) => tracing::error!("connect/handshake failed: {e:#}"),
+            }
         }
         other => {
             let mut client = client::AdbClient::connect().await?;
@@ -150,7 +206,7 @@ async fn main() -> Result<()> {
                     let data = client.host_command("host:kill").await?;
                     print!("{}", String::from_utf8_lossy(&data));
                 }
-                Commands::Server => unreachable!(),
+                Commands::Server | Commands::UsbTest => unreachable!(),
             }
         }
     }

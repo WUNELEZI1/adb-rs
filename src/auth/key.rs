@@ -64,24 +64,15 @@ impl AuthKey {
 
     /// Sign an ADB auth token with SHA1 + PKCS#1 v1.5.
     ///
-    /// ADB does **not** sign the token alone: the signed message is the token
-    /// concatenated with *both* CNXN banners (`token || host_banner ||
-    /// device_banner`), SHA1-hashed, then PKCS#1 v1.5 encrypted. Signing the
-    /// bare token makes the device reject the signature and tear the link
-    /// down.
-    pub fn sign_token(
-        &self,
-        token: &[u8],
-        host_banner: &[u8],
-        device_banner: &[u8],
-    ) -> Result<Vec<u8>> {
-        let mut msg = Vec::with_capacity(token.len() + host_banner.len() + device_banner.len());
-        msg.extend_from_slice(token);
-        msg.extend_from_slice(host_banner);
-        msg.extend_from_slice(device_banner);
+    /// Per the AOSP implementation, the device only ever verifies the signature
+    /// over the **raw token** bytes (`adbd_auth_verify` → `RSA_verify(NID_sha1,
+    /// token, …)`; the host side `adb_auth_sign` → `RSA_sign(NID_sha1, token,
+    /// …)`). Concatenating the CNXN banners here makes the device reject the
+    /// signature and tear the link down, so we must sign the token alone.
+    pub fn sign_token(&self, token: &[u8]) -> Result<Vec<u8>> {
         let signing_key = SigningKey::<Sha1>::from(self.private.clone());
         let sig = signing_key
-            .try_sign_with_rng(&mut rand::rng(), &msg)
+            .try_sign_with_rng(&mut rand::rng(), token)
             .context("ADB token signature failed")?;
         Ok(sig.to_vec())
     }
@@ -181,29 +172,22 @@ mod tests {
     use rsa::signature::Verifier;
     use sha1::Sha1;
 
-    /// The device verifies a SHA1 + PKCS#1 v1.5 signature over
-    /// `token || host_banner || device_banner`. This exercises the real ADB
+    /// The device verifies a SHA1 + PKCS#1 v1.5 signature over the **token
+    /// only** (`RSA_verify(NID_sha1, token, …)`). This exercises the real ADB
     /// signing path (rand 0.10 keygen, rsa 0.10 SigningKey, PKCS#1 DER export)
     /// end-to-end without needing a live device.
     #[test]
     fn sign_token_roundtrip_verifies() {
         let key = AuthKey::generate().expect("generate key");
         let token = b"adb-auth-challenge-0123456789abcdef";
-        let host = b"host::\0";
-        let device = b"device::\0";
 
-        let sig = key.sign_token(token, host, device).expect("sign token");
-
-        let mut msg = Vec::new();
-        msg.extend_from_slice(token);
-        msg.extend_from_slice(host);
-        msg.extend_from_slice(device);
+        let sig = key.sign_token(token).expect("sign token");
 
         let verifying_key = VerifyingKey::<Sha1>::new(key.public.clone());
         let signature = Signature::try_from(sig.as_slice()).expect("parse signature");
         assert!(
-            verifying_key.verify(&msg, &signature).is_ok(),
-            "device-style SHA1+PKCS1v15 verification of sign_token output must pass"
+            verifying_key.verify(token, &signature).is_ok(),
+            "device-style SHA1+PKCS1v15 verification of the token-only signature must pass"
         );
     }
 
@@ -226,7 +210,7 @@ mod tests {
         };
         // A broken reconstruction would fail here.
         let _ = auth
-            .sign_token(b"challenge", b"host::\0", b"device::\0")
+            .sign_token(b"challenge")
             .expect("sign with loaded legacy key");
     }
 }

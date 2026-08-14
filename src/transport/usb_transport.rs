@@ -4,6 +4,7 @@
 use anyhow::{Context, Result};
 use nusb::descriptors::TransferType;
 use nusb::transfer::{Bulk, Direction, In, Out, TransferError};
+use nusb::MaybeFuture;
 use nusb::Device;
 use nusb::DeviceInfo;
 use std::sync::Arc;
@@ -28,31 +29,72 @@ pub struct UsbDevice {
 }
 
 /// Enumerate currently attached ADB USB devices.
+///
+/// `nusb`'s descriptor probe can transiently fail on some devices (observed
+/// with MediaTek composite gadgets: `IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_
+/// CONNECTION` returns ERROR_GEN_FAILURE and the ADB interface is reported
+/// with class 0 instead of 255/66/1). We retry the whole enumeration a few
+/// times so a single flaky pass doesn't make the device disappear.
 pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
-    let mut out = Vec::new();
-    let devices = nusb::list_devices()
-        .await
-        .map_err(|e| anyhow::anyhow!("enumerate USB devices: {e}"))?;
-    for info in devices {
-        let iface = info.interfaces().find(|i| {
-            i.class() == ADB_CLASS && i.subclass() == ADB_SUBCLASS && i.protocol() == ADB_PROTOCOL
-        });
-        if let Some(iface) = iface {
-            // Capture everything we need before moving the owning `DeviceInfo`.
-            let interface_number = iface.interface_number();
-            let serial = info.serial_number().map(|s| s.to_string()).unwrap_or_default();
-            let vendor_id = info.vendor_id();
-            let product_id = info.product_id();
-            out.push(UsbDevice {
-                info,
-                interface_number,
-                serial,
-                vendor_id,
-                product_id,
+    let mut last = Vec::new();
+    for attempt in 0..5u32 {
+        let mut out = Vec::new();
+        let devices = nusb::list_devices()
+            .await
+            .map_err(|e| anyhow::anyhow!("enumerate USB devices: {e}"))?;
+        let mut total = 0usize;
+        for info in devices {
+            total += 1;
+            debug!(
+                "enumerate_usb: device vid={:04x} pid={:04x} class={} subclass={} protocol={} ({} interface(s))",
+                info.vendor_id(),
+                info.product_id(),
+                info.class(),
+                info.subclass(),
+                info.protocol(),
+                info.interfaces().count(),
+            );
+            for i in info.interfaces() {
+                debug!(
+                    "  iface {}: class={} subclass={} protocol={}",
+                    i.interface_number(),
+                    i.class(),
+                    i.subclass(),
+                    i.protocol(),
+                );
+            }
+            let iface = info.interfaces().find(|i| {
+                i.class() == ADB_CLASS && i.subclass() == ADB_SUBCLASS && i.protocol() == ADB_PROTOCOL
             });
+            if let Some(iface) = iface {
+                // Capture everything we need before moving the owning `DeviceInfo`.
+                let interface_number = iface.interface_number();
+                let serial = info.serial_number().map(|s| s.to_string()).unwrap_or_default();
+                let vendor_id = info.vendor_id();
+                let product_id = info.product_id();
+                out.push(UsbDevice {
+                    info,
+                    interface_number,
+                    serial,
+                    vendor_id,
+                    product_id,
+                });
+            }
         }
+        debug!(
+            "enumerate_usb: nusb returned {} device(s), {} matched ADB interface (attempt {})",
+            total,
+            out.len(),
+            attempt
+        );
+        last = out;
+        if !last.is_empty() {
+            break;
+        }
+        // Brief pause before retrying the flaky probe.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     }
-    Ok(out)
+    Ok(last)
 }
 
 /// Connect to a USB device and return a multiplexed [`DeviceConnection`] plus
@@ -70,6 +112,10 @@ pub async fn connect_usb(dev: &UsbDevice, auth: Arc<AuthKey>) -> Result<(DeviceC
         .await
         .context("claim ADB interface")?;
     let (out_addr, in_addr) = find_endpoints(&interface)?;
+    debug!(
+        "adb usb endpoints: out={:#04x} in={:#04x} (iface={})",
+        out_addr, in_addr, dev.interface_number
+    );
     let mut ep_out = interface
         .endpoint::<Bulk, Out>(out_addr)
         .context("open bulk-out endpoint")?;
@@ -88,27 +134,57 @@ pub async fn connect_usb(dev: &UsbDevice, auth: Arc<AuthKey>) -> Result<(DeviceC
     // the link alive. Breaking on timeout would kill the device actor after a
     // few idle seconds, causing later commands to fail with "device actor is
     // down". Only a real disconnect/fault tears the connection down.
+    //
+    // A `Stall` means the endpoint is halted; per nusb's contract we must
+    // `clear_halt` it before resubmitting, otherwise the endpoint stays wedged
+    // and the device eventually drops the link.
     std::thread::spawn(move || {
         let timeout = Duration::from_secs(30);
+        // Count consecutive stalls so we only reset the pipe as a *last-resort*
+        // recovery after it is clearly wedged, never on the first one.
+        let mut consecutive_stalls: u32 = 0;
         loop {
             let buf = ep_in.allocate(ADB_MAX_DATA_USB as usize);
             let comp = ep_in.transfer_blocking(buf, timeout);
             match comp.status {
                 Ok(()) => {
+                    consecutive_stalls = 0;
                     let n = comp.actual_len;
                     if n == 0 {
                         continue;
                     }
                     let data = comp.buffer[..n].to_vec();
+                    debug!("usb bulk-in received {n} bytes");
                     if dev_tx.blocking_send(data).is_err() {
                         break;
                     }
+                }
+                Err(TransferError::Stall) => {
+                    consecutive_stalls += 1;
+                    if consecutive_stalls % 200 == 0 {
+                        // Genuinely wedged after many retries: reset the pipe as
+                        // a last resort. NOTE: on the MediaTek device a *first*
+                        // stall right after CNXN is a benign "pipe not ready"
+                        // (ERROR_GEN_FAILURE) that simply needs a resubmit —
+                        // calling WinUsb_ResetPipe here would drop the link.
+                        debug!(
+                            "usb bulk-in persistently stalled ({}); clearing halt as last resort",
+                            consecutive_stalls
+                        );
+                        let _ = ep_in.clear_halt().wait();
+                    } else {
+                        debug!("usb bulk-in stalled; resubmitting read (no pipe reset)");
+                    }
+                    // Throttle so a wedged endpoint can't spin the CPU at 100%.
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
                 }
                 Err(TransferError::Disconnected) | Err(TransferError::Fault) => {
                     debug!("usb bulk-in transfer ended: device gone");
                     break;
                 }
                 Err(e) => {
+                    consecutive_stalls = 0;
                     debug!("usb bulk-in retryable error (ignored): {e}");
                     continue;
                 }
@@ -128,10 +204,29 @@ pub async fn connect_usb(dev: &UsbDevice, auth: Arc<AuthKey>) -> Result<(DeviceC
             buf.extend_from_slice(&bytes);
             // Resubmit on retryable errors; only a real disconnect/fault stops us.
             let mut pending = buf;
+            let mut consecutive_stalls: u32 = 0;
             loop {
                 let comp = ep_out.transfer_blocking(pending, timeout);
                 match comp.status {
-                    Ok(()) => break,
+                    Ok(()) => {
+                        debug!("usb bulk-out wrote {} bytes", bytes.len());
+                        break;
+                    }
+                    Err(TransferError::Stall) => {
+                        consecutive_stalls += 1;
+                        if consecutive_stalls % 200 == 0 {
+                            debug!(
+                                "usb bulk-out persistently stalled ({}); clearing halt as last resort",
+                                consecutive_stalls
+                            );
+                            let _ = ep_out.clear_halt().wait();
+                        } else {
+                            debug!("usb bulk-out stalled; resubmitting write (no pipe reset)");
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                        pending = comp.buffer;
+                        continue;
+                    }
                     Err(TransferError::Disconnected) | Err(TransferError::Fault) => return,
                     Err(_) => {
                         pending = comp.buffer;

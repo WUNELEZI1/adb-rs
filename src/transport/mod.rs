@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, Notify};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::auth::AuthKey;
 use crate::utils::host_tag;
@@ -274,20 +274,22 @@ impl Actor {
     /// Perform the CNXN/AUTH handshake. Returns once the device is connected
     /// AND authenticated.
     ///
-    /// The ADB auth handshake is a multi-step exchange:
+    /// The ADB auth handshake (see AOSP `adb_auth.cpp` / `adb_auth_host.cpp`):
     ///   1. We send `A_CNXN` (our banner/max-data).
-    ///   2. The device replies with its own `A_CNXN` (initial) and/or an
-    ///      `A_AUTH` token challenge.
-    ///   3. We sign the token with our key and reply `A_AUTH(SIGNATURE)`.
-    ///   4. If the key is known/trusted, the device replies with a *second*
-    ///      `A_CNXN` signalling "ready & authorized" — that is our completion.
+    ///   2. The device replies with `A_AUTH(TOKEN, random_token)` — *before*
+    ///      any CNXN — because auth is always performed first.
+    ///   3. We sign the **token alone** (SHA1 + PKCS#1 v1.5; the device only
+    ///      ever verifies the raw token) and reply `A_AUTH(SIGNATURE)`.
+    ///   4. If the key is known/trusted, the device replies with `A_CNXN`
+    ///      signalling "ready & authorized" — that is our completion. (If auth
+    ///      is disabled on the device it sends `A_CNXN` immediately instead.)
     ///   5. If the key is unknown, the device asks for our public key
     ///      (`A_AUTH(RSAPUBLICKEY)`); we present it and wait for the user to
     ///      approve on-device (which then yields the ready `A_CNXN`).
     ///
-    /// Critically, we must NOT return on the device's *first* `A_CNXN` — that
-    /// arrives before the `A_AUTH` challenge and would leave the connection
-    /// unauthenticated (the device then tears the link down).
+    /// A device `A_CNXN` is always the *final* handshake message, so we return
+    /// as soon as we see one — there is no "initial CNXN before auth" in the
+    /// real protocol.
     async fn handshake(&mut self) -> Result<()> {
         let banner = host_tag();
         self.send_raw(&AdbMessage::new(
@@ -299,51 +301,50 @@ impl Actor {
         .await?;
 
         let mut sent_signature = false;
-        let mut sent_pubkey = false;
-        let mut got_cnxn = false;
-        let host_banner = host_tag().into_bytes();
-        let mut device_banner: Vec<u8> = Vec::new();
 
         loop {
             // Bound the handshake with an inactivity timeout. Without this, a
-            // device that never replies (bad CRC, rejected auth, transient
-            // link drop) would leave the actor blocked on `raw_rx.recv()`
-            // forever, holding the USB handle and triggering the
-            // `error 5` re-claim storm in the monitor. Timing out lets the
-            // actor drop, release the handle, and allow a clean re-probe.
+            // device that never replies (USB debugging off, bad link, transient
+            // drop) would leave the actor blocked on `raw_rx.recv()` forever,
+            // holding the USB handle. Timing out lets the actor drop, release
+            // the handle, and allow a clean re-probe.
             let recv = tokio::time::timeout(std::time::Duration::from_secs(15), self.raw_rx.recv());
             let bytes = match recv.await {
                 Ok(Some(b)) => b,
                 Ok(None) => return Err(anyhow::anyhow!("device link closed during handshake")),
-                Err(_) => return Err(anyhow::anyhow!("device handshake timed out (no reply)")),
+                Err(_) => return Err(anyhow::anyhow!(
+                    "device handshake timed out (no reply within 15s — is USB debugging enabled?)"
+                )),
             };
             self.inbuf.extend_from_slice(&bytes);
+            debug!(
+                "handshake recv {} bytes (inbuf len {})",
+                bytes.len(),
+                self.inbuf.len()
+            );
             while let Some((msg, consumed)) = decode_message(&self.inbuf) {
                 self.inbuf.drain(..consumed);
+                debug!(
+                    "handshake decoded cmd={:#x} arg0={} arg1={} len={}",
+                    msg.command, msg.arg0, msg.arg1, msg.data.len()
+                );
                 match msg.command {
                     A_CNXN => {
-                        got_cnxn = true;
-                        // Remember the device's banner — it is part of the
-                        // signed auth message.
-                        device_banner = msg.data.clone();
-                        // The device's *second* CNXN (after a successful AUTH)
-                        // signals that the connection is authorized & ready.
-                        if sent_signature || sent_pubkey {
-                            debug!("adb transport handshake complete (authenticated)");
-                            return Ok(());
-                        }
-                        // Otherwise this is the device's initial CNXN; the AUTH
-                        // challenge follows. Keep waiting.
-                        debug!("recv device CNXN banner, awaiting AUTH challenge");
+                        // A device CNXN always means "ready & authorized" — it
+                        // is the final message of the handshake (sent after a
+                        // successful AUTH, or immediately when auth is disabled
+                        // on the device). Return on the first one we see.
+                        debug!("recv device CNXN — handshake complete");
+                        return Ok(());
                     }
                     A_AUTH => match msg.arg0 {
                         ADB_AUTH_TOKEN => {
                             if !sent_signature {
-                                let sig = self.auth.sign_token(
-                                    &msg.data,
-                                    &host_banner,
-                                    &device_banner,
-                                )?;
+                                // Sign the token *alone* (AOSP adbd verifies
+                                // only the token). Sending the wrong payload
+                                // makes the device reject us and request the
+                                // public key.
+                                let sig = self.auth.sign_token(&msg.data)?;
                                 self.send_raw(&AdbMessage::new(
                                     A_AUTH,
                                     ADB_AUTH_SIGNATURE,
@@ -352,9 +353,10 @@ impl Actor {
                                 ))
                                 .await?;
                                 sent_signature = true;
-                                debug!("sent AUTH signature");
+                                debug!("sent AUTH signature for device token");
                             } else {
-                                // Our signature was rejected: present our pubkey.
+                                // Our signature was rejected: present our pubkey
+                                // so the user can authorize this host on-device.
                                 let payload =
                                     self.auth.public_key_string.as_bytes().to_vec();
                                 self.send_raw(&AdbMessage::new(
@@ -364,8 +366,7 @@ impl Actor {
                                     payload,
                                 ))
                                 .await?;
-                                sent_pubkey = true;
-                                debug!("sent AUTH public key (signature rejected)");
+                                info!("device rejected signature; sent public key — approve USB debugging on the device");
                             }
                         }
                         ADB_AUTH_RSAPUBLICKEY => {
@@ -380,28 +381,25 @@ impl Actor {
                                 payload,
                             ))
                             .await?;
-                            sent_pubkey = true;
-                            debug!("sent AUTH public key (device requested)");
+                            info!("device requested public key — approve USB debugging on the device");
                         }
-                        _ => {}
+                        _ => debug!("recv AUTH subcommand {}", msg.arg0),
                     },
-                    _ => {}
+                    other => debug!("recv unexpected command during handshake: {:#x}", other),
                 }
-            }
-            // Defensive: if the device sent its CNXN and then went silent with
-            // no auth challenge (already-authorized fast path), don't hang
-            // forever — surface a clear error rather than looping blind.
-            if got_cnxn && !sent_signature && !sent_pubkey {
-                // Allow a brief window for an AUTH token; if none arrives we
-                // rely on the caller's overall timeout to bail out.
             }
         }
     }
 
     async fn run(mut self) {
-        let connected = self.handshake().await.is_ok();
+        let connected = match self.handshake().await {
+            Ok(()) => true,
+            Err(e) => {
+                warn!("adb transport handshake failed: {e:#}");
+                false
+            }
+        };
         if !connected {
-            warn!("adb transport handshake failed");
             return;
         }
         // Only advertise readiness once the handshake has actually succeeded;
