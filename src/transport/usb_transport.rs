@@ -26,7 +26,13 @@ const ADB_SUBCLASS: u8 = 66;
 /// A discovered ADB USB device.
 pub struct UsbDevice {
     pub info: DeviceInfo,
-    pub interface_number: u8,
+    /// Candidate ADB interface numbers (every interface matching the Android
+    /// ADB class 255/66 marker). Some composite gadgets expose more than one
+    /// such interface (e.g. MediaTek `VID_0E8D&PID_201X` reports iface 0 *and*
+    /// iface 1 as 255/66, but only one actually carries the ADB endpoints the
+    /// device answers on). We try them in order and keep the first that
+    /// successfully handshakes.
+    pub interface_numbers: Vec<u8>,
     pub serial: String,
     pub vendor_id: u16,
     pub product_id: u16,
@@ -69,18 +75,19 @@ pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
                     i.protocol(),
                 );
             }
-            let iface = info.interfaces().find(|i| {
-                i.class() == ADB_CLASS && i.subclass() == ADB_SUBCLASS
-            });
-            if let Some(iface) = iface {
+            let ifaces: Vec<u8> = info
+                .interfaces()
+                .filter(|i| i.class() == ADB_CLASS && i.subclass() == ADB_SUBCLASS)
+                .map(|i| i.interface_number())
+                .collect();
+            if !ifaces.is_empty() {
                 // Capture everything we need before moving the owning `DeviceInfo`.
-                let interface_number = iface.interface_number();
                 let serial = info.serial_number().map(|s| s.to_string()).unwrap_or_default();
                 let vendor_id = info.vendor_id();
                 let product_id = info.product_id();
                 out.push(UsbDevice {
                     info,
-                    interface_number,
+                    interface_numbers: ifaces,
                     serial,
                     vendor_id,
                     product_id,
@@ -113,14 +120,63 @@ pub async fn connect_usb(dev: &UsbDevice, auth: Arc<AuthKey>) -> Result<(DeviceC
     let device = dev.info.open().await.context("open USB device")?;
     let serial = read_serial_number(&device).await
         .unwrap_or_else(|| format!("{:04x}:{:04x}", dev.vendor_id, dev.product_id));
+
+    // Some composite gadgets (e.g. MediaTek `VID_0E8D&PID_201X`) expose more
+    // than one interface matching the Android ADB class 255/66 marker, but only
+    // one actually carries the ADB endpoints the device answers on. Trying the
+    // wrong one yields immediate `device gone` transfers. So we attempt each
+    // candidate interface in turn and keep the first that successfully
+    // handshakes. The per-interface handshake is bounded by a short timeout so
+    // a dead interface fails fast and we move on.
+    let mut last_err = None;
+    for &iface_num in &dev.interface_numbers {
+        match try_connect_interface(&device, iface_num, auth.clone()).await {
+            Ok((conn, used_iface)) => {
+                debug!("usb claimed interface {used_iface}; probing handshake");
+                // Probe this interface for a short window. A wrong interface dies
+                // within ~100ms (device-gone), so we abort early as soon as the
+                // actor is detected dead rather than blocking the full timeout.
+                // A good interface notifies `ready` (or pings alive) and we commit.
+                let committed = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                    conn.wait_ready().await
+                })
+                .await
+                .is_ok()
+                    || conn.ping().await;
+                if committed {
+                    return Ok((conn, serial.clone()));
+                }
+                debug!("interface {used_iface} did not handshake; trying next");
+                conn.shutdown().await;
+                continue;
+            }
+            Err(e) => {
+                debug!("interface {iface_num} connect failed: {e:#}");
+                last_err = Some(e);
+                continue;
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no ADB interface could be opened")))
+}
+
+/// Try to bring up one candidate ADB interface: claim it, locate bulk
+/// endpoints, spawn the transport actor, and return the connection together
+/// with the interface number that was used.
+async fn try_connect_interface(
+    device: &Device,
+    iface_num: u8,
+    auth: Arc<AuthKey>,
+) -> Result<(DeviceConnection, u8)> {
     let interface = device
-        .claim_interface(dev.interface_number)
+        .claim_interface(iface_num)
         .await
-        .context("claim ADB interface")?;
-    let (out_addr, in_addr) = find_endpoints(&interface)?;
+        .with_context(|| format!("claim ADB interface {iface_num}"))?;
+    let (out_addr, in_addr) = find_endpoints(&interface)
+        .with_context(|| format!("find endpoints on interface {iface_num}"))?;
     debug!(
         "adb usb endpoints: out={:#04x} in={:#04x} (iface={})",
-        out_addr, in_addr, dev.interface_number
+        out_addr, in_addr, iface_num
     );
     let mut ep_out = interface
         .endpoint::<Bulk, Out>(out_addr)
@@ -244,7 +300,7 @@ pub async fn connect_usb(dev: &UsbDevice, auth: Arc<AuthKey>) -> Result<(DeviceC
     });
 
     let conn = spawn_connection(dev_rx, to_dev_tx, ADB_MAX_DATA_USB, auth).await?;
-    Ok((conn, serial))
+    Ok((conn, iface_num))
 }
 
 /// Read the device's serial number from its USB iSerial string descriptor.
