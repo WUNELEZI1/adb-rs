@@ -11,11 +11,20 @@ name = "adb-rs"
 path = "src/main.rs"
 
 [dependencies]
-# USB device communication (WinUSB / libusb backend). The `tokio` feature is
-# REQUIRED: without it `nusb`'s async shims (`list_devices`/`open`/
-# `claim_interface`) panic with "Awaiting blocking syscall without an async
-# runtime" when polled under a tokio runtime.
-nusb = { version = "0.2.7", features = ["tokio"] }
+# USB device communication. We talk to WinUSB directly (SetupAPI +
+# `WinUsb_*`) instead of going through `nusb`, because nusb's Windows backend
+# opens the *parent* composite node and then fails to resolve the `MI_xx`
+# child PDO on MediaTek composite devices (`claim ADB interface 1: Interface
+# not found`). Opening each `MI_xx` interface node directly mirrors what
+# `adb.exe` does and needs no `claim_interface` step.
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Devices_Usb",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 # Command-line parsing

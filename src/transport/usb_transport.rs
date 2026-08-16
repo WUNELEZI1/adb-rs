@@ -1,343 +1,595 @@
-//! USB transport: opens an ADB USB interface via `nusb`, runs blocking
-//! bulk-transfer threads, and bridges the byte stream into [`spawn_connection`].
+//! USB transport: opens an ADB USB interface by talking to WinUSB directly
+//! (SetupAPI + `WinUsb_*`), bypassing `nusb`'s `claim_interface`.
+//!
+//! Why bypass nusb: on composite MediaTek devices (`VID_0E8D&PID_201X`) nusb's
+//! Windows backend opens the *parent* composite node and then tries to resolve
+//! the `MI_01` child PDO via `find_usbccgp_child`, which returns `None` →
+//! `claim ADB interface 1: Interface not found`. `adb.exe` never hits this: it
+//! enumerates `GUID_DEVINTERFACE_USB_DEVICE` and opens each `MI_xx` interface
+//! node's own `\\.\` path with `CreateFile` + `WinUsb_Initialize`. That node
+//! already *is* the ADB interface, so there is no claim / associated-interface
+//! step. We mirror that approach here.
+//!
+//! The actor / handshake logic in `transport/mod.rs` is reused unchanged: this
+//! module only bridges the raw byte stream into [`spawn_connection`].
 
-use anyhow::{Context, Result};
-use nusb::descriptors::TransferType;
-use nusb::transfer::{Bulk, Direction, In, Out, TransferError};
-use nusb::MaybeFuture;
-use nusb::Device;
-use nusb::DeviceInfo;
-use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::mpsc;
-use tracing::debug;
+#[cfg(windows)]
+mod imp {
+    use anyhow::{bail, Context, Result};
+    use std::ffi::{c_void, OsString};
+    use std::mem;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::mpsc;
+    use tracing::debug;
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SP_DEVICE_INTERFACE_DATA,
+        SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList,
+        SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+    };
+    use windows_sys::Win32::Devices::Usb::{
+        GUID_DEVINTERFACE_USB_DEVICE, PIPE_TRANSFER_TIMEOUT, UsbdPipeTypeBulk, USB_DEVICE_DESCRIPTOR,
+        USB_DEVICE_DESCRIPTOR_TYPE, USB_INTERFACE_DESCRIPTOR, USB_STRING_DESCRIPTOR_TYPE,
+        WINUSB_INTERFACE_HANDLE, WINUSB_PIPE_INFORMATION, WinUsb_Free, WinUsb_GetDescriptor,
+        WinUsb_Initialize, WinUsb_QueryInterfaceSettings, WinUsb_QueryPipe, WinUsb_ReadPipe,
+        WinUsb_ResetPipe, WinUsb_SetPipePolicy, WinUsb_WritePipe,
+    };
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
 
-use crate::auth::AuthKey;
-use crate::transport::{spawn_connection, DeviceConnection, ADB_MAX_DATA_USB};
+    use crate::auth::AuthKey;
+    use crate::transport::{spawn_connection, DeviceConnection, ADB_MAX_DATA_USB};
 
-const ADB_CLASS: u8 = 255;
-const ADB_SUBCLASS: u8 = 66;
-// ADB interface protocol is normally 1, but some devices (e.g. MediaTek
-// gadgets) report 0 or other non-1 values on the same 255/66 interface.
-// Subclass 0x42 under vendor class 0xFF is the unambiguous Android ADB marker,
-// so we match on class+subclass and accept any protocol — mirroring what
-// adb.exe does on these devices.
+    const ADB_CLASS: u8 = 255;
+    const ADB_SUBCLASS: u8 = 66;
 
-/// A discovered ADB USB device.
-pub struct UsbDevice {
-    pub info: DeviceInfo,
-    /// Candidate ADB interface numbers (every interface matching the Android
-    /// ADB class 255/66 marker). Some composite gadgets expose more than one
-    /// such interface (e.g. MediaTek `VID_0E8D&PID_201X` reports iface 0 *and*
-    /// iface 1 as 255/66, but only one actually carries the ADB endpoints the
-    /// device answers on). We try them in order and keep the first that
-    /// successfully handshakes.
-    pub interface_numbers: Vec<u8>,
-    pub serial: String,
-    pub vendor_id: u16,
-    pub product_id: u16,
-}
+    // Win32 error codes that mean the device is gone (teardown, not a stall).
+    const ERROR_NO_SUCH_DEVICE: u32 = 433;
+    const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167;
 
-/// Enumerate currently attached ADB USB devices.
-///
-/// `nusb`'s descriptor probe can transiently fail on some devices (observed
-/// with MediaTek composite gadgets: `IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_
-/// CONNECTION` returns ERROR_GEN_FAILURE and the ADB interface is reported
-/// with class 0 instead of 255/66). We retry the whole enumeration many times
-/// so a flaky window doesn't make the device disappear — the device alternates
-/// between a good probe (interface class 255/66) and a failed one (class 0),
-/// so riding out the bad window is all we need.
-pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
-    let mut last = Vec::new();
-    for attempt in 0..12u32 {
-        let mut out = Vec::new();
-        let devices = nusb::list_devices()
-            .await
-            .map_err(|e| anyhow::anyhow!("enumerate USB devices: {e}"))?;
-        let mut total = 0usize;
-        for info in devices {
-            total += 1;
-            debug!(
-                "enumerate_usb: device vid={:04x} pid={:04x} class={} subclass={} protocol={} ({} interface(s))",
-                info.vendor_id(),
-                info.product_id(),
-                info.class(),
-                info.subclass(),
-                info.protocol(),
-                info.interfaces().count(),
-            );
-            for i in info.interfaces() {
-                debug!(
-                    "  iface {}: class={} subclass={} protocol={}",
-                    i.interface_number(),
-                    i.class(),
-                    i.subclass(),
-                    i.protocol(),
-                );
-            }
-            let ifaces: Vec<u8> = info
-                .interfaces()
-                .filter(|i| i.class() == ADB_CLASS && i.subclass() == ADB_SUBCLASS)
-                .map(|i| i.interface_number())
-                .collect();
-            if !ifaces.is_empty() {
-                // Capture everything we need before moving the owning `DeviceInfo`.
-                let serial = info.serial_number().map(|s| s.to_string()).unwrap_or_default();
-                let vendor_id = info.vendor_id();
-                let product_id = info.product_id();
-                out.push(UsbDevice {
-                    info,
-                    interface_numbers: ifaces,
-                    serial,
-                    vendor_id,
-                    product_id,
-                });
-            }
-        }
-        debug!(
-            "enumerate_usb: nusb returned {} device(s), {} matched ADB interface (attempt {})",
-            total,
-            out.len(),
-            attempt
-        );
-        last = out;
-        if !last.is_empty() {
-            break;
-        }
-        // Brief pause before retrying the flaky probe.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    /// A discovered ADB USB device (one per matching `MI_xx` interface node).
+    pub struct UsbDevice {
+        /// `\\.\` device path of the `MI_xx` interface node (opened directly).
+        pub(crate) device_path: String,
+        /// Bulk IN pipe id (bit 0x80 set).
+        pub(crate) bulk_in: u8,
+        /// Bulk OUT pipe id.
+        pub(crate) bulk_out: u8,
+        pub serial: String,
+        pub vendor_id: u16,
+        pub product_id: u16,
     }
-    Ok(last)
-}
 
-/// Connect to a USB device and return a multiplexed [`DeviceConnection`] plus
-/// the device's *real* serial number (read from the USB iSerial string
-/// descriptor). `nusb` does not populate `serial_number()` during enumeration
-/// on Windows, so we must open the device and fetch the string descriptor
-/// ourselves — this is exactly what `adb` does, and it yields the real SN
-/// (e.g. `NYJNW19826000923`) instead of the `VID:PID` fallback.
-pub async fn connect_usb(dev: &UsbDevice, auth: Arc<AuthKey>) -> Result<(DeviceConnection, String)> {
-    let device = dev.info.open().await.context("open USB device")?;
-    let serial = read_serial_number(&device).await
-        .unwrap_or_else(|| format!("{:04x}:{:04x}", dev.vendor_id, dev.product_id));
+    /// Owns the WinUSB handle + file handle; frees them exactly once when the
+    /// last `Arc` clone is dropped (both I/O threads hold a clone).
+    struct WinusbHandle {
+        handle: HANDLE,
+        wu: WINUSB_INTERFACE_HANDLE,
+    }
 
-    // Some composite gadgets (e.g. MediaTek `VID_0E8D&PID_201X`) expose more
-    // than one interface matching the Android ADB class 255/66 marker, but only
-    // one actually carries the ADB endpoints the device answers on. Trying the
-    // wrong one yields immediate `device gone` transfers. So we attempt each
-    // candidate interface in turn and keep the first that successfully
-    // handshakes. The per-interface handshake is bounded by a short timeout so
-    // a dead interface fails fast and we move on.
-    let mut last_err = None;
-    for &iface_num in &dev.interface_numbers {
-        match try_connect_interface(&device, iface_num, auth.clone()).await {
-            Ok((conn, used_iface)) => {
-                debug!("usb claimed interface {used_iface}; probing handshake");
-                // Probe this interface for a short window. A wrong interface dies
-                // within ~100ms (device-gone), so we abort early as soon as the
-                // actor is detected dead rather than blocking the full timeout.
-                // A good interface notifies `ready` (or pings alive) and we commit.
-                let committed = tokio::time::timeout(std::time::Duration::from_secs(8), async {
-                    conn.wait_ready().await
-                })
+    // SAFETY: `WINUSB_INTERFACE_HANDLE`/`HANDLE` are raw pointers and are `!Send`
+    // by default, but WinUSB serializes access per-pipe internally and we only
+    // ever issue `ReadPipe` (bulk IN) and `WritePipe` (bulk OUT) on distinct
+    // pipes from the two threads, so sharing them is sound.
+    unsafe impl Send for WinusbHandle {}
+    unsafe impl Sync for WinusbHandle {}
+
+    impl Drop for WinusbHandle {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.wu.is_null() {
+                    WinUsb_Free(self.wu);
+                }
+                if self.handle != INVALID_HANDLE_VALUE {
+                    CloseHandle(self.handle);
+                }
+            }
+        }
+    }
+
+    /// Enumerate currently attached ADB USB devices.
+    pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
+        // SetupAPI/WinUSB calls are blocking; run them off the async runtime.
+        let devices =
+            tokio::task::spawn_blocking(enumerate_usb_sync)
                 .await
-                .is_ok()
-                    || conn.ping().await;
-                if committed {
-                    return Ok((conn, serial.clone()));
-                }
-                debug!("interface {used_iface} did not handshake; trying next");
-                conn.shutdown().await;
-                continue;
-            }
-            Err(e) => {
-                debug!("interface {iface_num} connect failed: {e:#}");
-                last_err = Some(e);
-                continue;
-            }
-        }
+                .map_err(|e| anyhow::anyhow!("USB enumeration task failed: {e}"))?;
+        Ok(devices)
     }
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no ADB interface could be opened")))
-}
 
-/// Try to bring up one candidate ADB interface: claim it, locate bulk
-/// endpoints, spawn the transport actor, and return the connection together
-/// with the interface number that was used.
-async fn try_connect_interface(
-    device: &Device,
-    iface_num: u8,
-    auth: Arc<AuthKey>,
-) -> Result<(DeviceConnection, u8)> {
-    let interface = device
-        .claim_interface(iface_num)
-        .await
-        .with_context(|| format!("claim ADB interface {iface_num}"))?;
-    let (out_addr, in_addr) = find_endpoints(&interface)
-        .with_context(|| format!("find endpoints on interface {iface_num}"))?;
-    debug!(
-        "adb usb endpoints: out={:#04x} in={:#04x} (iface={})",
-        out_addr, in_addr, iface_num
-    );
-    let mut ep_out = interface
-        .endpoint::<Bulk, Out>(out_addr)
-        .context("open bulk-out endpoint")?;
-    let mut ep_in = interface
-        .endpoint::<Bulk, In>(in_addr)
-        .context("open bulk-in endpoint")?;
+    fn enumerate_usb_sync() -> Vec<UsbDevice> {
+        let mut out = Vec::new();
+        unsafe {
+            let guid = GUID_DEVINTERFACE_USB_DEVICE;
+            let dev_info =
+                SetupDiGetClassDevsW(&guid, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+            if dev_info == INVALID_HANDLE_VALUE as HDEVINFO {
+                debug!("enumerate_usb: SetupDiGetClassDevsW failed ({})", GetLastError());
+                return out;
+            }
 
-    let (dev_tx, dev_rx) = mpsc::channel::<Vec<u8>>(1024);
-    let (to_dev_tx, mut to_dev_rx) = mpsc::channel::<Vec<u8>>(1024);
-
-    // Bulk-IN reader thread (blocking USB transfers).
-    //
-    // A bulk-IN read blocks until the device sends data OR the device is
-    // removed. A *timeout* is reported as `TransferError::Cancelled` and is NOT
-    // fatal — it just means the device was idle — so we must resubmit and keep
-    // the link alive. Breaking on timeout would kill the device actor after a
-    // few idle seconds, causing later commands to fail with "device actor is
-    // down". Only a real disconnect/fault tears the connection down.
-    //
-    // A `Stall` means the endpoint is halted; per nusb's contract we must
-    // `clear_halt` it before resubmitting, otherwise the endpoint stays wedged
-    // and the device eventually drops the link.
-    std::thread::spawn(move || {
-        let timeout = Duration::from_secs(30);
-        // Count consecutive stalls so we only reset the pipe as a *last-resort*
-        // recovery after it is clearly wedged, never on the first one.
-        let mut consecutive_stalls: u32 = 0;
-        loop {
-            let buf = ep_in.allocate(ADB_MAX_DATA_USB as usize);
-            let comp = ep_in.transfer_blocking(buf, timeout);
-            match comp.status {
-                Ok(()) => {
-                    consecutive_stalls = 0;
-                    let n = comp.actual_len;
-                    if n == 0 {
-                        continue;
-                    }
-                    let data = comp.buffer[..n].to_vec();
-                    debug!("usb bulk-in received {n} bytes");
-                    if dev_tx.blocking_send(data).is_err() {
-                        break;
-                    }
-                }
-                Err(TransferError::Stall) => {
-                    consecutive_stalls += 1;
-                    if consecutive_stalls % 200 == 0 {
-                        // Genuinely wedged after many retries: reset the pipe as
-                        // a last resort. NOTE: on the MediaTek device a *first*
-                        // stall right after CNXN is a benign "pipe not ready"
-                        // (ERROR_GEN_FAILURE) that simply needs a resubmit —
-                        // calling WinUsb_ResetPipe here would drop the link.
-                        debug!(
-                            "usb bulk-in persistently stalled ({}); clearing halt as last resort",
-                            consecutive_stalls
-                        );
-                        let _ = ep_in.clear_halt().wait();
-                    } else {
-                        debug!("usb bulk-in stalled; resubmitting read (no pipe reset)");
-                    }
-                    // Throttle so a wedged endpoint can't spin the CPU at 100%.
-                    std::thread::sleep(Duration::from_millis(1));
-                    continue;
-                }
-                Err(TransferError::Disconnected) | Err(TransferError::Fault) => {
-                    debug!("usb bulk-in transfer ended: device gone");
+            let mut idx = 0u32;
+            loop {
+                let mut iface = SP_DEVICE_INTERFACE_DATA {
+                    cbSize: mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+                    InterfaceClassGuid: mem::zeroed(),
+                    Flags: 0,
+                    Reserved: 0,
+                };
+                if SetupDiEnumDeviceInterfaces(dev_info, std::ptr::null(), &guid, idx, &mut iface) == 0
+                {
+                    // ERROR_NO_MORE_ITEMS — enumeration complete.
                     break;
                 }
-                Err(e) => {
-                    consecutive_stalls = 0;
-                    debug!("usb bulk-in retryable error (ignored): {e}");
+                idx += 1;
+
+                // First call: learn the required detail buffer size in bytes.
+                let mut needed: u32 = 0;
+                SetupDiGetDeviceInterfaceDetailW(
+                    dev_info,
+                    &iface,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut needed,
+                    std::ptr::null_mut(),
+                );
+                if needed == 0 {
                     continue;
                 }
+
+                // `SP_DEVICE_INTERFACE_DETAIL_DATA_W` is align-4 (u32 cbSize), so
+                // back the buffer with `u32` to guarantee alignment.
+                let mut buf: Vec<u32> = vec![0u32; (needed as usize / 4) + 2];
+                let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+                (*detail).cbSize = mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+                if SetupDiGetDeviceInterfaceDetailW(
+                    dev_info,
+                    &iface,
+                    detail,
+                    needed,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ) == 0
+                {
+                    continue;
+                }
+
+                // Read the null-terminated wide device path out of the struct.
+                let p = (*detail).DevicePath.as_ptr();
+                let mut len = 0usize;
+                while *p.add(len) != 0 {
+                    len += 1;
+                }
+                let path_w: Vec<u16> = std::slice::from_raw_parts(p, len).to_vec();
+                let path = OsString::from_wide(&path_w).to_string_lossy().into_owned();
+                let (vid, pid) = parse_vid_pid(&path);
+
+                // Open this interface node directly and query its descriptor.
+                let (handle, wu) = match open_device_sync(&path) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        debug!("enumerate_usb: skip {}: {e:#}", path);
+                        continue;
+                    }
+                };
+
+                let mut desc = USB_INTERFACE_DESCRIPTOR {
+                    bLength: 0,
+                    bDescriptorType: 0,
+                    bInterfaceNumber: 0,
+                    bAlternateSetting: 0,
+                    bNumEndpoints: 0,
+                    bInterfaceClass: 0,
+                    bInterfaceSubClass: 0,
+                    bInterfaceProtocol: 0,
+                    iInterface: 0,
+                };
+                if WinUsb_QueryInterfaceSettings(wu, 0, &mut desc) == 0 {
+                    debug!("enumerate_usb: QueryInterfaceSettings failed ({})", GetLastError());
+                    WinUsb_Free(wu);
+                    CloseHandle(handle);
+                    continue;
+                }
+                if desc.bInterfaceClass != ADB_CLASS || desc.bInterfaceSubClass != ADB_SUBCLASS {
+                    WinUsb_Free(wu);
+                    CloseHandle(handle);
+                    continue;
+                }
+
+                let (mut bulk_in, mut bulk_out) = (0u8, 0u8);
+                for pi in 0..desc.bNumEndpoints {
+                    let mut pipe = WINUSB_PIPE_INFORMATION {
+                        PipeType: 0,
+                        PipeId: 0,
+                        MaximumPacketSize: 0,
+                        Interval: 0,
+                    };
+                    if WinUsb_QueryPipe(wu, 0, pi, &mut pipe) == 0 {
+                        continue;
+                    }
+                    if pipe.PipeType == UsbdPipeTypeBulk {
+                        if (pipe.PipeId & 0x80) != 0 {
+                            bulk_in = pipe.PipeId;
+                        } else {
+                            bulk_out = pipe.PipeId;
+                        }
+                    }
+                }
+
+                let serial = if bulk_in != 0 && bulk_out != 0 {
+                    read_serial(wu)
+                } else {
+                    String::new()
+                };
+
+                if bulk_in != 0 && bulk_out != 0 {
+                    debug!(
+                        "enumerate_usb: ADB iface vid={:04x} pid={:04x} in={:#04x} out={:#04x} serial={:?}",
+                        vid, pid, bulk_in, bulk_out, serial
+                    );
+                    out.push(UsbDevice {
+                        device_path: path,
+                        bulk_in,
+                        bulk_out,
+                        serial,
+                        vendor_id: vid,
+                        product_id: pid,
+                    });
+                }
+
+                WinUsb_Free(wu);
+                CloseHandle(handle);
+            }
+
+            SetupDiDestroyDeviceInfoList(dev_info);
+        }
+        out
+    }
+
+    /// Open a `MI_xx` interface node by its `\\.\` device path and initialize WinUSB.
+    fn open_device_sync(path: &str) -> Result<(HANDLE, WINUSB_INTERFACE_HANDLE)> {
+        let cpath: Vec<u16> = OsStrExt::encode_wide(std::ffi::OsStr::new(path))
+            .chain(std::iter::once(0u16))
+            .collect();
+        let h = unsafe {
+            CreateFileW(
+                cpath.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null::<SECURITY_ATTRIBUTES>(),
+                OPEN_EXISTING,
+                0,
+                0 as HANDLE,
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            bail!("open USB device {} failed (error {})", path, unsafe { GetLastError() });
+        }
+        let mut wu: WINUSB_INTERFACE_HANDLE = std::ptr::null_mut();
+        if unsafe { WinUsb_Initialize(h, &mut wu) } == 0 {
+            let e = unsafe { GetLastError() };
+            unsafe { CloseHandle(h) };
+            bail!("WinUsb_Initialize failed (error {e})");
+        }
+        Ok((h, wu))
+    }
+
+    /// Connect to a USB device and return a multiplexed [`DeviceConnection`] plus
+    /// the device's real serial number.
+    pub async fn connect_usb(
+        dev: &UsbDevice,
+        auth: Arc<AuthKey>,
+    ) -> Result<(DeviceConnection, String)> {
+        let serial = dev.serial.clone();
+        let path = dev.device_path.clone();
+        // Open the device on a blocking thread, then wrap the raw handles in an
+        // `Arc<WinusbHandle>` (which we assert is `Send`) so the result can cross
+        // the thread boundary that `spawn_blocking` requires. Raw pointers alone
+        // are `!Send`, hence the newtype + `unsafe impl Send`.
+        let shared = tokio::task::spawn_blocking(move || -> Result<Arc<WinusbHandle>> {
+            let (handle, wu) = open_device_sync(&path)?;
+            Ok(Arc::new(WinusbHandle { handle, wu }))
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("USB open task failed: {e}"))??;
+
+        set_pipe_timeout(shared.wu, dev.bulk_in, 30_000);
+        set_pipe_timeout(shared.wu, dev.bulk_out, 5_000);
+
+        // Copy the pipe ids out before spawning the I/O threads: a `move`
+        // closure reading `dev.bulk_in`/`dev.bulk_out` would capture the
+        // `&UsbDevice` reference, which cannot satisfy the `std::thread`
+        // `'static` bound. `u8` is `Copy`, so these locals are independent.
+        let bulk_in = dev.bulk_in;
+        let bulk_out = dev.bulk_out;
+        let (dev_tx, dev_rx) = mpsc::channel::<Vec<u8>>(1024);
+        let (to_dev_tx, to_dev_rx) = mpsc::channel::<Vec<u8>>(1024);
+
+        let reader_shared = shared.clone();
+        std::thread::spawn(move || reader_loop(reader_shared, bulk_in, dev_tx));
+        let writer_shared = shared.clone();
+        std::thread::spawn(move || writer_loop(writer_shared, bulk_out, to_dev_rx));
+
+        let conn = spawn_connection(dev_rx, to_dev_tx, ADB_MAX_DATA_USB, auth)
+            .await
+            .context("spawn transport actor")?;
+        Ok((conn, serial))
+    }
+
+    /// Bulk-IN reader thread: pumps device → actor byte stream.
+    fn reader_loop(shared: Arc<WinusbHandle>, bulk_in: u8, dev_tx: mpsc::Sender<Vec<u8>>) {
+        let mut consecutive_stalls: u32 = 0;
+        loop {
+            let mut buf = vec![0u8; ADB_MAX_DATA_USB as usize];
+            let mut got: u32 = 0;
+            let r = unsafe {
+                WinUsb_ReadPipe(
+                    shared.wu,
+                    bulk_in,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut got,
+                    std::ptr::null::<OVERLAPPED>(),
+                )
+            };
+            if r == 0 {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_NO_SUCH_DEVICE || err == ERROR_DEVICE_NOT_CONNECTED {
+                    debug!("usb bulk-in: device gone (err {err})");
+                    break;
+                }
+                // Stall / timeout / transient: resubmit. Only reset the pipe as a
+                // last resort after many consecutive stalls — on the MediaTek
+                // device a *first* stall right after CNXN is benign ("pipe not
+                // ready") and ResetPipe here drops the link.
+                consecutive_stalls += 1;
+                if consecutive_stalls % 200 == 0 {
+                    debug!(
+                        "usb bulk-in persistently stalled ({}); resetting pipe as last resort",
+                        consecutive_stalls
+                    );
+                    unsafe { WinUsb_ResetPipe(shared.wu, bulk_in) };
+                } else {
+                    debug!("usb bulk-in error {err}; resubmitting");
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            consecutive_stalls = 0;
+            let n = got as usize;
+            if n == 0 {
+                continue;
+            }
+            buf.truncate(n);
+            debug!("usb bulk-in received {n} bytes");
+            if dev_tx.blocking_send(buf).is_err() {
+                break;
             }
         }
-    });
+    }
 
-    // Bulk-OUT writer thread.
-    std::thread::spawn(move || {
-        let timeout = Duration::from_secs(5);
+    /// Bulk-OUT writer thread: pumps actor → device byte stream.
+    fn writer_loop(shared: Arc<WinusbHandle>, bulk_out: u8, mut to_dev_rx: mpsc::Receiver<Vec<u8>>) {
+        let mut consecutive_stalls: u32 = 0;
         loop {
             let bytes = match to_dev_rx.blocking_recv() {
                 Some(b) => b,
                 None => break,
             };
-            let mut buf = ep_out.allocate(bytes.len());
-            buf.extend_from_slice(&bytes);
-            // Resubmit on retryable errors; only a real disconnect/fault stops us.
-            let mut pending = buf;
-            let mut consecutive_stalls: u32 = 0;
+            let pending = bytes;
             loop {
-                let comp = ep_out.transfer_blocking(pending, timeout);
-                match comp.status {
-                    Ok(()) => {
-                        debug!("usb bulk-out wrote {} bytes", bytes.len());
-                        break;
+                let mut got: u32 = 0;
+                let r = unsafe {
+                    WinUsb_WritePipe(
+                        shared.wu,
+                        bulk_out,
+                        pending.as_ptr(),
+                        pending.len() as u32,
+                        &mut got,
+                        std::ptr::null::<OVERLAPPED>(),
+                    )
+                };
+                if r == 0 {
+                    let err = unsafe { GetLastError() };
+                    if err == ERROR_NO_SUCH_DEVICE || err == ERROR_DEVICE_NOT_CONNECTED {
+                        debug!("usb bulk-out: device gone (err {err})");
+                        return;
                     }
-                    Err(TransferError::Stall) => {
-                        consecutive_stalls += 1;
-                        if consecutive_stalls % 200 == 0 {
-                            debug!(
-                                "usb bulk-out persistently stalled ({}); clearing halt as last resort",
-                                consecutive_stalls
-                            );
-                            let _ = ep_out.clear_halt().wait();
-                        } else {
-                            debug!("usb bulk-out stalled; resubmitting write (no pipe reset)");
-                        }
-                        std::thread::sleep(Duration::from_millis(1));
-                        pending = comp.buffer;
-                        continue;
+                    consecutive_stalls += 1;
+                    if consecutive_stalls % 200 == 0 {
+                        debug!(
+                            "usb bulk-out persistently stalled ({}); resetting pipe as last resort",
+                            consecutive_stalls
+                        );
+                        unsafe { WinUsb_ResetPipe(shared.wu, bulk_out) };
+                    } else {
+                        debug!("usb bulk-out error {err}; resubmitting");
                     }
-                    Err(TransferError::Disconnected) | Err(TransferError::Fault) => return,
-                    Err(_) => {
-                        pending = comp.buffer;
-                        continue;
-                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                consecutive_stalls = 0;
+                debug!("usb bulk-out wrote {} bytes", pending.len());
+                break;
+            }
+        }
+    }
+
+    /// Set a blocking transfer timeout (ms) on a pipe so idle reads don't hang forever.
+    fn set_pipe_timeout(wu: WINUSB_INTERFACE_HANDLE, pipe: u8, ms: u32) {
+        unsafe {
+            WinUsb_SetPipePolicy(
+                wu,
+                pipe,
+                PIPE_TRANSFER_TIMEOUT,
+                mem::size_of::<u32>() as u32,
+                &ms as *const u32 as *const c_void,
+            );
+        }
+    }
+
+    /// Read the device serial number from its USB string descriptor (index 0 of
+    /// the device descriptor). Tries the device's supported language IDs.
+    fn read_serial(wu: WINUSB_INTERFACE_HANDLE) -> String {
+        unsafe {
+            let mut devdesc = USB_DEVICE_DESCRIPTOR {
+                bLength: 0,
+                bDescriptorType: 0,
+                bcdUSB: 0,
+                bDeviceClass: 0,
+                bDeviceSubClass: 0,
+                bDeviceProtocol: 0,
+                bMaxPacketSize0: 0,
+                idVendor: 0,
+                idProduct: 0,
+                bcdDevice: 0,
+                iManufacturer: 0,
+                iProduct: 0,
+                iSerialNumber: 0,
+                bNumConfigurations: 0,
+            };
+            let mut got: u32 = 0;
+            if WinUsb_GetDescriptor(
+                wu,
+                USB_DEVICE_DESCRIPTOR_TYPE as u8,
+                0,
+                0,
+                &mut devdesc as *mut _ as *mut u8,
+                mem::size_of::<USB_DEVICE_DESCRIPTOR>() as u32,
+                &mut got,
+            ) == 0
+            {
+                return String::new();
+            }
+            let idx = devdesc.iSerialNumber;
+            if idx == 0 {
+                return String::new();
+            }
+
+            // Collect supported language IDs from string descriptor index 0.
+            let mut langbuf = [0u8; 64];
+            let mut langgot: u32 = 0;
+            let mut langs: Vec<u16> = Vec::new();
+            if WinUsb_GetDescriptor(
+                wu,
+                USB_STRING_DESCRIPTOR_TYPE as u8,
+                0,
+                0,
+                langbuf.as_mut_ptr(),
+                langbuf.len() as u32,
+                &mut langgot,
+            ) == 0
+            {
+                langs.push(0x0409);
+            } else {
+                let n = ((langgot as usize).saturating_sub(2)) / 2;
+                for i in 0..n {
+                    langs.push(u16::from_le_bytes([langbuf[2 + 2 * i], langbuf[3 + 2 * i]]));
+                }
+                if langs.is_empty() {
+                    langs.push(0x0409);
                 }
             }
-        }
-    });
 
-    let conn = spawn_connection(dev_rx, to_dev_tx, ADB_MAX_DATA_USB, auth).await?;
-    Ok((conn, iface_num))
-}
-
-/// Read the device's serial number from its USB iSerial string descriptor.
-///
-/// Returns `None` if the descriptor is absent, the device has no string index,
-/// or any control transfer fails — callers fall back to the `VID:PID` label.
-async fn read_serial_number(device: &Device) -> Option<String> {
-    let desc = device.device_descriptor();
-    let idx = desc.serial_number_string_index()?;
-    let timeout = Duration::from_millis(500);
-    let mut langs = device
-        .get_string_descriptor_supported_languages(timeout)
-        .await
-        .ok()?;
-    let lang = langs.next()?;
-    device
-        .get_string_descriptor(idx, lang, timeout)
-        .await
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-}
-
-fn find_endpoints(
-    interface: &nusb::Interface,
-) -> Result<(u8, u8)> {
-    let mut out_addr = None;
-    let mut in_addr = None;
-    for ep in interface.descriptors().flat_map(|d| d.endpoints()) {
-        if ep.transfer_type() == TransferType::Bulk {
-            match ep.direction() {
-                Direction::Out => out_addr = Some(ep.address()),
-                Direction::In => in_addr = Some(ep.address()),
+            for lang in langs {
+                let mut sbuf = [0u8; 256];
+                let mut sgot: u32 = 0;
+                if WinUsb_GetDescriptor(
+                    wu,
+                    USB_STRING_DESCRIPTOR_TYPE as u8,
+                    idx,
+                    lang,
+                    sbuf.as_mut_ptr(),
+                    sbuf.len() as u32,
+                    &mut sgot,
+                ) == 0
+                {
+                    continue;
+                }
+                if sgot < 2 {
+                    continue;
+                }
+                let nchars = ((sgot as usize) - 2) / 2;
+                let utf16: Vec<u16> = (0..nchars)
+                    .map(|i| u16::from_le_bytes([sbuf[2 + 2 * i], sbuf[3 + 2 * i]]))
+                    .collect();
+                let s = String::from_utf16_lossy(&utf16).trim().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
             }
+            String::new()
         }
     }
-    match (out_addr, in_addr) {
-        (Some(o), Some(i)) => Ok((o, i)),
-        _ => anyhow::bail!("ADB USB interface is missing bulk endpoints"),
+
+    /// Parse `vid_` / `pid_` from a device path like `\\?\usb#vid_0e8d&pid_201c#...`.
+    fn parse_vid_pid(path: &str) -> (u16, u16) {
+        let vid = path
+            .split("vid_")
+            .nth(1)
+            .and_then(|s| u16::from_str_radix(&s[..4], 16).ok())
+            .unwrap_or(0);
+        let pid = path
+            .split("pid_")
+            .nth(1)
+            .and_then(|s| u16::from_str_radix(&s[..4], 16).ok())
+            .unwrap_or(0);
+        (vid, pid)
+    }
+
+    /// Read-only smoke test for the SetupAPI/WinUSB enumeration path. It walks
+    /// the real device tree on Windows but opens nothing exclusively and never
+    /// performs a handshake, so it is safe with no device attached (the test
+    /// phone is normally in MTP mode here, which simply yields zero matches).
+    /// Its only job is to prove the FFI buffer handling does not panic.
+    #[cfg(test)]
+    mod tests {
+        use super::enumerate_usb;
+        #[tokio::test]
+        async fn enumerate_usb_runs_without_panic() {
+            let res = enumerate_usb().await;
+            assert!(res.is_ok(), "enumerate_usb errored: {:?}", res.err());
+        }
     }
 }
+
+#[cfg(windows)]
+pub use imp::{connect_usb, enumerate_usb, UsbDevice};
+
+/// Non-Windows stub (this project targets Windows; kept so the crate still
+/// compiles elsewhere).
+#[cfg(not(windows))]
+mod imp {
+    use anyhow::Result;
+    use std::sync::Arc;
+
+    use crate::auth::AuthKey;
+    use crate::transport::DeviceConnection;
+
+    pub struct UsbDevice {
+        pub serial: String,
+        pub vendor_id: u16,
+        pub product_id: u16,
+    }
+
+    pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
+        Ok(Vec::new())
+    }
+
+    pub async fn connect_usb(
+        _dev: &UsbDevice,
+        _auth: Arc<AuthKey>,
+    ) -> Result<(DeviceConnection, String)> {
+        anyhow::bail!("USB transport is only supported on Windows")
+    }
+}
+
+#[cfg(not(windows))]
+pub use imp::{connect_usb, enumerate_usb, UsbDevice};
