@@ -26,7 +26,7 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, apk: &str) -> Res
     drop(stream);
 
     // 2) Install via `pm install -r`. Needs a fresh client connection.
-    let mut client2 = AdbClient::connect().await?;
+    let mut client2 = AdbClient::connect(false).await?;
     client2.transport(&serial).await?;
     client2
         .open_device_service(&shell_service(&format!("pm install -r {remote}")))

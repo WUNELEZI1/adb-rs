@@ -17,13 +17,22 @@ pub struct AdbClient {
 
 impl AdbClient {
     /// Connect to the local server, launching it if it is not already running.
-    pub async fn connect() -> Result<Self> {
+    ///
+    /// `debug` is forwarded to the spawned server child as `RUST_LOG` so the
+    /// device-side USB/handshake logs are visible when `--debug` is passed to
+    /// the client command.
+    pub async fn connect(debug: bool) -> Result<Self> {
         let stream = match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).await {
             Ok(s) => s,
             Err(_) => {
                 let exe = std::env::current_exe().context("locate current executable")?;
                 // Launch our own binary in server mode.
-                let _ = Command::new(&exe).arg("server").spawn();
+                let mut cmd = Command::new(&exe);
+                cmd.arg("server");
+                if debug {
+                    cmd.env("RUST_LOG", "adb_rs=debug");
+                }
+                let _ = cmd.spawn();
                 let mut last = None;
                 let mut connected = None;
                 for _ in 0..25 {

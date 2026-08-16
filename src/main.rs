@@ -31,6 +31,15 @@ struct Cli {
     #[arg(short = 's', long, global = true)]
     serial: Option<String>,
 
+    /// Enable verbose debug logging: USB enumeration, the transport handshake,
+    /// and every bulk transfer. This is the same detail previously only
+    /// reachable via the `RUST_LOG=debug` environment variable, exposed here as
+    /// a flag for convenience. The verbosity is also forwarded to the server
+    /// child process (spawned by the client) via `RUST_LOG` so the device-side
+    /// logs are visible too.
+    #[arg(long, global = true)]
+    debug: bool,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -76,13 +85,18 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
-
     let cli = Cli::parse();
+
+    // `--debug` enables verbose logging for our own crate. We also export
+    // `RUST_LOG` so the server child process spawned by `AdbClient` inherits
+    // the same verbosity (the server runs in a separate process and would
+    // otherwise stay at the default `info` level).
+    let env_filter = if cli.debug {
+        EnvFilter::new("adb_rs=debug")
+    } else {
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+    };
+    tracing_subscriber::fmt().with_env_filter(env_filter).init();
 
     match cli.command {
         Commands::Server => {
@@ -159,7 +173,7 @@ async fn main() -> Result<()> {
             }
         }
         other => {
-            let mut client = client::AdbClient::connect().await?;
+            let mut client = client::AdbClient::connect(cli.debug).await?;
             match other {
                 Commands::Devices => command::devices::run(&mut client).await?,
                 Commands::Connect { target } => {
