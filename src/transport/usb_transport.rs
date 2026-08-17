@@ -53,6 +53,10 @@ mod imp {
     // Win32 error codes that mean the device is gone (teardown, not a stall).
     const ERROR_NO_SUCH_DEVICE: u32 = 433;
     const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167;
+    // `WinUsb_ReadPipe` returns this when the transfer timeout elapses with no
+    // data. A healthy but idle pipe hits it constantly, so it is treated as
+    // "resubmit" and never counted toward the stall/ResetPipe threshold.
+    const ERROR_TIMEOUT: u32 = 1460;
 
     /// A discovered ADB USB device (one per matching `MI_xx` interface node).
     pub struct UsbDevice {
@@ -300,7 +304,7 @@ mod imp {
         .await
         .map_err(|e| anyhow::anyhow!("USB open task failed: {e}"))??;
 
-        set_pipe_timeout(shared.wu, dev.bulk_in, 30_000);
+        set_pipe_timeout(shared.wu, dev.bulk_in, 5_000);
         set_pipe_timeout(shared.wu, dev.bulk_out, 5_000);
 
         // Copy the pipe ids out before spawning the I/O threads: a `move`
@@ -345,10 +349,17 @@ mod imp {
                     debug!("usb bulk-in: device gone (err {err})");
                     break;
                 }
-                // Stall / timeout / transient: resubmit. Only reset the pipe as a
-                // last resort after many consecutive stalls — on the MediaTek
-                // device a *first* stall right after CNXN is benign ("pipe not
-                // ready") and ResetPipe here drops the link.
+                if err == ERROR_TIMEOUT {
+                    // Idle: no data arrived within the transfer timeout. This is
+                    // expected for a healthy but quiet pipe, so just resubmit and
+                    // do NOT count it toward the stall/ResetPipe threshold.
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                // Stall / transient: resubmit. Only reset the pipe as a last resort
+                // after many consecutive stalls — on the MediaTek device a *first*
+                // stall right after CNXN is benign ("pipe not ready") and ResetPipe
+                // here drops the link.
                 consecutive_stalls += 1;
                 if consecutive_stalls % 200 == 0 {
                     debug!(
@@ -365,6 +376,9 @@ mod imp {
             consecutive_stalls = 0;
             let n = got as usize;
             if n == 0 {
+                // Zero-length packet: resubmit after a short nap to avoid a
+                // busy-spin (a ZLP is rare on ADB bulk-IN but possible).
+                std::thread::sleep(Duration::from_millis(1));
                 continue;
             }
             buf.truncate(n);
@@ -377,48 +391,53 @@ mod imp {
 
     /// Bulk-OUT writer thread: pumps actor → device byte stream.
     fn writer_loop(shared: Arc<WinusbHandle>, bulk_out: u8, mut to_dev_rx: mpsc::Receiver<Vec<u8>>) {
-        let mut consecutive_stalls: u32 = 0;
         loop {
             let bytes = match to_dev_rx.blocking_recv() {
                 Some(b) => b,
                 None => break,
             };
-            let pending = bytes;
+            if bytes.is_empty() {
+                continue;
+            }
+            // A single ADB message may exceed one `WinUsb_WritePipe` transfer, so
+            // advance by the number of bytes actually accepted and keep sending
+            // the remainder. On ANY write error we stop: a bulk-OUT that times out
+            // or stalls may have already transferred part of the buffer, so
+            // resubmitting the whole thing would duplicate bytes on the device and
+            // corrupt the ADB stream. Tearing the thread down lets the actor detect
+            // the dead link and `refresh_usb` re-probe — matching adb's own
+            // "transfer error → reconnect" model.
+            let mut offset = 0;
             loop {
+                let remain = &bytes[offset..];
                 let mut got: u32 = 0;
                 let r = unsafe {
                     WinUsb_WritePipe(
                         shared.wu,
                         bulk_out,
-                        pending.as_ptr(),
-                        pending.len() as u32,
+                        remain.as_ptr(),
+                        remain.len() as u32,
                         &mut got,
                         std::ptr::null::<OVERLAPPED>(),
                     )
                 };
                 if r == 0 {
                     let err = unsafe { GetLastError() };
-                    if err == ERROR_NO_SUCH_DEVICE || err == ERROR_DEVICE_NOT_CONNECTED {
-                        debug!("usb bulk-out: device gone (err {err})");
-                        return;
-                    }
-                    consecutive_stalls += 1;
-                    if consecutive_stalls % 200 == 0 {
-                        debug!(
-                            "usb bulk-out persistently stalled ({}); resetting pipe as last resort",
-                            consecutive_stalls
-                        );
-                        unsafe { WinUsb_ResetPipe(shared.wu, bulk_out) };
-                    } else {
-                        debug!("usb bulk-out error {err}; resubmitting");
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                    continue;
+                    debug!("usb bulk-out error {err}; tearing down connection");
+                    return;
                 }
-                consecutive_stalls = 0;
-                debug!("usb bulk-out wrote {} bytes", pending.len());
-                break;
+                if got == 0 {
+                    // Success with zero bytes for a non-empty remainder is not a
+                    // valid forward progress condition — bail to avoid a loop.
+                    debug!("usb bulk-out wrote 0 bytes unexpectedly; tearing down");
+                    return;
+                }
+                offset += got as usize;
+                if offset >= bytes.len() {
+                    break;
+                }
             }
+            debug!("usb bulk-out wrote {} bytes", bytes.len());
         }
     }
 
@@ -534,12 +553,14 @@ mod imp {
         let vid = path
             .split("vid_")
             .nth(1)
-            .and_then(|s| u16::from_str_radix(&s[..4], 16).ok())
+            .and_then(|s| s.get(..4))
+            .and_then(|h| u16::from_str_radix(h, 16).ok())
             .unwrap_or(0);
         let pid = path
             .split("pid_")
             .nth(1)
-            .and_then(|s| u16::from_str_radix(&s[..4], 16).ok())
+            .and_then(|s| s.get(..4))
+            .and_then(|h| u16::from_str_radix(h, 16).ok())
             .unwrap_or(0);
         (vid, pid)
     }

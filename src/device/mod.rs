@@ -144,32 +144,50 @@ impl DeviceManager {
             }
         }
 
-        // Connect to newly attached USB devices.
+        // Connect to newly attached USB devices. A physical device can surface
+        // as several `MI_xx` interface nodes (e.g. a composite MediaTek part
+        // reports the ADB class on more than one interface); group candidates by
+        // the serial they advertise and try each, keeping the FIRST that
+        // completes the CNXN/AUTH handshake. This avoids locking onto a dead
+        // interface (one that answers transfers with ERROR_NO_SUCH_DEVICE) while
+        // the working one is never reached.
+        let mut by_serial: HashMap<String, Vec<&UsbDevice>> = HashMap::new();
         for dev in &discovered {
-            let serial = Self::usb_serial(dev);
+            by_serial.entry(Self::usb_serial(dev)).or_default().push(dev);
+        }
+        for (serial, candidates) in by_serial {
             if self.inner.lock().await.contains_key(&serial) {
                 continue;
             }
-            match connect_usb_device(dev, self.auth.clone()).await {
-                Ok((conn, real_serial)) => {
-                    if self.wait_ready(conn.clone(), &serial).await.is_ok() {
-                        self.inner.lock().await.insert(
-                            serial.clone(),
-                            ManagedDevice {
-                                // Display/select by the *real* serial number; the
-                                // map key remains the discovery identifier so the
-                                // hotplug dedupe keeps working.
-                                serial: real_serial,
-                                kind: ConnectionKind::Usb,
-                                state: DeviceState::Online,
-                                connection: conn,
-                                addr: None,
-                            },
-                        );
-                        info!("connected USB device");
+            let mut connected = None;
+            for dev in candidates {
+                match connect_usb_device(dev, self.auth.clone()).await {
+                    Ok((conn, real_serial)) => {
+                        if self.wait_ready(conn.clone(), &serial).await.is_ok() {
+                            connected = Some((conn, real_serial));
+                            break;
+                        }
+                        // Handshake failed on this candidate (its actor is already
+                        // torn down by wait_ready's timeout path); try the next.
                     }
+                    Err(e) => warn!("failed to connect USB device {serial}: {e:#}"),
                 }
-                Err(e) => warn!("failed to connect USB device: {e:#}"),
+            }
+            if let Some((conn, real_serial)) = connected {
+                self.inner.lock().await.insert(
+                    serial.clone(),
+                    ManagedDevice {
+                        // Display/select by the *real* serial number; the map key
+                        // remains the discovery identifier so the hotplug dedupe
+                        // keeps working.
+                        serial: real_serial,
+                        kind: ConnectionKind::Usb,
+                        state: DeviceState::Online,
+                        connection: conn,
+                        addr: None,
+                    },
+                );
+                info!("connected USB device");
             }
         }
         Ok(())
