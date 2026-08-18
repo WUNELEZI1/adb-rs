@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tracing::{info, warn};
 
 use crate::auth::AuthKey;
@@ -205,14 +205,28 @@ impl DeviceManager {
     }
 
     /// Spawn a background task that periodically refreshes USB devices.
-    pub fn start_monitor(&self) {
+    ///
+    /// The loop honours `shutdown`: when it is signalled (Ctrl-C or
+    /// `kill-server`) the in-flight refresh is cancelled and the task exits, so
+    /// the runtime can drain and the process terminate. Without this, the
+    /// monitor would outlive the server task and keep the process — and its
+    /// log output — alive after a Ctrl-C.
+    pub fn start_monitor(&self, shutdown: Arc<Notify>) {
         let dm = self.clone();
         tokio::spawn(async move {
             loop {
-                if let Err(e) = dm.refresh_usb().await {
-                    warn!("usb refresh error: {e:#}");
+                tokio::select! {
+                    res = dm.refresh_usb() => {
+                        if let Err(e) = res {
+                            warn!("usb refresh error: {e:#}");
+                        }
+                    }
+                    _ = shutdown.notified() => break,
                 }
-                tokio::time::sleep(Duration::from_secs(3)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                    _ = shutdown.notified() => break,
+                }
             }
         });
     }

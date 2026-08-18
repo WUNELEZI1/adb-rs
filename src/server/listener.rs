@@ -15,8 +15,9 @@ use crate::server::ADB_SERVER_PORT;
 /// `shutdown` is shared with the caller so that `kill-server` can also stop the
 /// top-level task (otherwise the process would keep running, waiting for ^C).
 pub async fn run_server(manager: DeviceManager, shutdown: Arc<Notify>) -> anyhow::Result<()> {
-    // Start USB hotplug monitoring.
-    manager.start_monitor();
+    // Start USB hotplug monitoring (shares the shutdown signal so a Ctrl-C or
+    // `kill-server` also stops the background refresh loop).
+    manager.start_monitor(shutdown.clone());
 
     let listener = match TcpListener::bind(("127.0.0.1", ADB_SERVER_PORT)).await {
         Ok(l) => l,

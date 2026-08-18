@@ -113,6 +113,8 @@ async fn main() -> Result<()> {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {
                     tracing::info!("ctrl-c received, shutting down");
+                    // Wake the monitor loop and the accept loop so they exit.
+                    shutdown.notify_waiters();
                 }
                 _ = shutdown.notified() => {
                     tracing::info!("kill-server received, shutting down");
@@ -135,42 +137,62 @@ async fn main() -> Result<()> {
                 tracing::error!("no ADB USB devices found after retries");
                 return Ok(());
             }
-            tracing::info!("found {} ADB USB device(s); connecting first", devices.len());
-            let dev = &devices[0];
-            match transport::usb_transport::connect_usb(dev, auth).await {
-                Ok((conn, serial)) => {
-                    tracing::info!("opened device; serial={serial}; waiting for handshake");
-                    conn.wait_ready().await;
-                    tracing::info!("handshake complete; running `echo handshake-ok` via shell");
-                    match conn.open_stream("shell:echo handshake-ok").await {
-                        Ok(mut stream) => {
-                            let mut buf = Vec::new();
-                            loop {
-                                match tokio::time::timeout(
-                                    std::time::Duration::from_secs(5),
-                                    stream.read(),
-                                )
-                                .await
-                                {
-                                    Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
-                                    Ok(None) => break,
-                                    Err(_) => {
-                                        tracing::warn!("shell read timed out");
-                                        break;
-                                    }
-                                }
+            tracing::info!("found {} ADB USB device(s); trying each until one handshakes", devices.len());
+            let mut connected = None;
+            for dev in &devices {
+                tracing::info!(
+                    "trying vid={:04x} pid={:04x} mi={} path={}",
+                    dev.vendor_id,
+                    dev.product_id,
+                    transport::usb_transport::mi_index(&dev.device_path),
+                    dev.device_path
+                );
+                match transport::usb_transport::connect_usb(dev, auth.clone()).await {
+                    Ok((conn, serial)) => {
+                        // Probe the handshake with a short timeout so a decoy
+                        // interface (one that opens but never speaks ADB) doesn't
+                        // block for the full COMMAND_TIMEOUT.
+                        match tokio::time::timeout(std::time::Duration::from_secs(4), conn.wait_ready()).await {
+                            Ok(()) => {
+                                tracing::info!("handshake complete on serial={serial}");
+                                connected = Some((conn, serial));
+                                break;
                             }
-                            tracing::info!(
-                                "shell output: {:?}",
-                                String::from_utf8_lossy(&buf).trim_end()
-                            );
+                            Err(_) => {
+                                tracing::warn!("handshake did not complete on this interface; trying next");
+                                drop(conn);
+                            }
                         }
-                        Err(e) => tracing::error!("open_stream failed: {e:#}"),
                     }
-                    drop(conn);
+                    Err(e) => tracing::warn!("connect failed: {e:#}"),
                 }
-                Err(e) => tracing::error!("connect/handshake failed: {e:#}"),
             }
+            let (conn, _serial) = match connected {
+                Some(x) => x,
+                None => {
+                    tracing::error!("no ADB USB device completed the handshake");
+                    return Ok(());
+                }
+            };
+            tracing::info!("running `echo handshake-ok` via shell");
+            match conn.open_stream("shell:echo handshake-ok").await {
+                Ok(mut stream) => {
+                    let mut buf = Vec::new();
+                    loop {
+                        match tokio::time::timeout(std::time::Duration::from_secs(5), stream.read()).await {
+                            Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
+                            Ok(None) => break,
+                            Err(_) => {
+                                tracing::warn!("shell read timed out");
+                                break;
+                            }
+                        }
+                    }
+                    tracing::info!("shell output: {:?}", String::from_utf8_lossy(&buf).trim_end());
+                }
+                Err(e) => tracing::error!("open_stream failed: {e:#}"),
+            }
+            drop(conn);
         }
         other => {
             let mut client = client::AdbClient::connect(cli.debug).await?;

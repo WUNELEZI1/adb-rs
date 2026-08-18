@@ -6,9 +6,12 @@ use anyhow::Result;
 
 use crate::device::DeviceManager;
 
-/// Render the `host:devices` listing: "<serial>\t<state>\n" per device.
+/// Render the `host:devices` listing. Matches adb's wire format: the fixed
+/// `"List of devices attached\n"` header is always emitted (even with zero
+/// devices — adb prints just the header line then), followed by one
+/// `"<serial>\t<state>\n"` row per device.
 pub async fn render_device_list(manager: &DeviceManager) -> String {
-    let mut out = String::new();
+    let mut out = String::from("List of devices attached\n");
     for d in manager.list().await {
         out.push_str(&format!("{}\t{}\n", d.serial, d.state.as_str()));
     }

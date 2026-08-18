@@ -35,9 +35,12 @@ mod imp {
         WinUsb_Initialize, WinUsb_QueryInterfaceSettings, WinUsb_QueryPipe, WinUsb_ReadPipe,
         WinUsb_ResetPipe, WinUsb_SetPipePolicy, WinUsb_WritePipe,
     };
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
     use windows_sys::Win32::Foundation::{
         CloseHandle, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
     };
+    use windows_sys::core::GUID;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -49,6 +52,20 @@ mod imp {
 
     const ADB_CLASS: u8 = 255;
     const ADB_SUBCLASS: u8 = 66;
+
+    /// Google's Android ADB interface GUID. The stock Google USB driver and
+    /// most OEM drivers (e.g. MediaTek) register the *actual* ADB interface
+    /// node — the `MI_xx` child of a composite device — under this GUID rather
+    /// than the generic `GUID_DEVINTERFACE_USB_DEVICE`. Enumerating only the
+    /// generic GUID therefore misses the interface on this hardware: it only
+    /// yields the parent composite node, where `WinUsb_Initialize` fails
+    /// (the parent is owned by `usbccgp`, not WinUSB).
+    const GUID_ANDROID_ADB: GUID = GUID {
+        data1: 0xF72FE0D4,
+        data2: 0xCBCB,
+        data3: 0x407D,
+        data4: [0x88, 0x14, 0x9E, 0xD6, 0x73, 0xD0, 0xDD, 0x6B],
+    };
 
     // Win32 error codes that mean the device is gone (teardown, not a stall).
     const ERROR_NO_SUCH_DEVICE: u32 = 433;
@@ -109,13 +126,70 @@ mod imp {
     }
 
     fn enumerate_usb_sync() -> Vec<UsbDevice> {
+        let mut all = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        // Enumerate both the generic WinUSB GUID and the Google Android ADB
+        // GUID. The generic GUID only exposes the *parent* composite node (where
+        // `WinUsb_Initialize` fails); the actual ADB `MI_xx` interface node on
+        // hardware like MediaTek is registered under the Google GUID. Dedup by
+        // device path so a node appearing under both GUIDs is opened once.
+        for guid in [GUID_DEVINTERFACE_USB_DEVICE, GUID_ANDROID_ADB] {
+            for dev in enumerate_guid_sync(guid) {
+                if seen.insert(dev.device_path.clone()) {
+                    all.push(dev);
+                }
+            }
+        }
+        // Prefer `MI_xx` interface children over the parent composite node, and
+        // among those the highest MI index first — the ADB function on composite
+        // MediaTek devices lives on the higher-numbered interface, while the
+        // parent is owned by `usbccgp` and cannot be opened by WinUSB.
+        all.sort_by(|a, b| mi_index(&b.device_path).cmp(&mi_index(&a.device_path)));
+        if !all.is_empty() {
+            debug!("enumerate_usb: found {} ADB interface(s)", all.len());
+        }
+        all
+    }
+
+    /// Extract the `MI_xx` index from a device path, or -1 for a parent node.
+    pub(crate) fn mi_index(path: &str) -> i32 {
+        let lower = path.to_ascii_lowercase();
+        if let Some(pos) = lower.find("mi_") {
+            let rest = &lower[pos + 3..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse().unwrap_or(-1)
+        } else {
+            -1
+        }
+    }
+
+    /// Returns `true` the first time a device path is seen during USB
+    /// enumeration, `false` on every later call. Enumeration runs from the
+    /// hotplug monitor every few seconds; without this gate, `--debug` would
+    /// reprint "open failed" / "class not ADB" for every non-ADB USB gadget on
+    /// each tick and drown the log (the original "Ctrl-C won't stop the
+    /// scrolling" complaint). We surface each path's outcome at most once (until
+    /// process restart), keeping diagnostics useful without spamming.
+    fn first_seen(path: &str) -> bool {
+        static LOGGED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        LOGGED
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+            .unwrap()
+            .insert(path.to_string())
+    }
+
+    /// Enumerate ADB USB devices registered under a single device-interface GUID.
+    fn enumerate_guid_sync(guid: GUID) -> Vec<UsbDevice> {
         let mut out = Vec::new();
         unsafe {
-            let guid = GUID_DEVINTERFACE_USB_DEVICE;
-            let dev_info =
-                SetupDiGetClassDevsW(&guid, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+            let dev_info = SetupDiGetClassDevsW(
+                &guid,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+            );
             if dev_info == INVALID_HANDLE_VALUE as HDEVINFO {
-                debug!("enumerate_usb: SetupDiGetClassDevsW failed ({})", GetLastError());
                 return out;
             }
 
@@ -176,10 +250,16 @@ mod imp {
                 let (vid, pid) = parse_vid_pid(&path);
 
                 // Open this interface node directly and query its descriptor.
+                // Non-ADB nodes (parent composite devices, unrelated WinUSB
+                // gadgets) simply fail `WinUsb_Initialize`/`QueryInterfaceSettings`
+                // and are skipped silently — enumerating them is expected, not an
+                // error, so we don't log per-device noise on every refresh.
                 let (handle, wu) = match open_device_sync(&path) {
                     Ok(h) => h,
                     Err(e) => {
-                        debug!("enumerate_usb: skip {}: {e:#}", path);
+                        if first_seen(&path) {
+                            debug!("enumerate_usb: open {path} failed: {e:#}");
+                        }
                         continue;
                     }
                 };
@@ -196,12 +276,23 @@ mod imp {
                     iInterface: 0,
                 };
                 if WinUsb_QueryInterfaceSettings(wu, 0, &mut desc) == 0 {
-                    debug!("enumerate_usb: QueryInterfaceSettings failed ({})", GetLastError());
+                    if first_seen(&path) {
+                        debug!(
+                            "enumerate_usb: QueryInterfaceSettings {path} failed ({})",
+                            GetLastError()
+                        );
+                    }
                     WinUsb_Free(wu);
                     CloseHandle(handle);
                     continue;
                 }
                 if desc.bInterfaceClass != ADB_CLASS || desc.bInterfaceSubClass != ADB_SUBCLASS {
+                    if first_seen(&path) {
+                        debug!(
+                            "enumerate_usb: {} class={:#x} sub={:#x} (not ADB)",
+                            path, desc.bInterfaceClass, desc.bInterfaceSubClass
+                        );
+                    }
                     WinUsb_Free(wu);
                     CloseHandle(handle);
                     continue;
@@ -234,10 +325,12 @@ mod imp {
                 };
 
                 if bulk_in != 0 && bulk_out != 0 {
-                    debug!(
-                        "enumerate_usb: ADB iface vid={:04x} pid={:04x} in={:#04x} out={:#04x} serial={:?}",
-                        vid, pid, bulk_in, bulk_out, serial
-                    );
+                    if first_seen(&path) {
+                        debug!(
+                            "enumerate_usb: ADB iface vid={:04x} pid={:04x} in={:#04x} out={:#04x} serial={:?}",
+                            vid, pid, bulk_in, bulk_out, serial
+                        );
+                    }
                     out.push(UsbDevice {
                         device_path: path,
                         bulk_in,
@@ -583,6 +676,8 @@ mod imp {
 
 #[cfg(windows)]
 pub use imp::{connect_usb, enumerate_usb, UsbDevice};
+#[cfg(windows)]
+pub(crate) use imp::mi_index;
 
 /// Non-Windows stub (this project targets Windows; kept so the crate still
 /// compiles elsewhere).
@@ -610,7 +705,13 @@ mod imp {
     ) -> Result<(DeviceConnection, String)> {
         anyhow::bail!("USB transport is only supported on Windows")
     }
+
+    pub(crate) fn mi_index(_path: &str) -> i32 {
+        -1
+    }
 }
 
 #[cfg(not(windows))]
 pub use imp::{connect_usb, enumerate_usb, UsbDevice};
+#[cfg(not(windows))]
+pub(crate) use imp::mi_index;
