@@ -82,21 +82,48 @@ fn cmd_name(c: u32) -> &'static str {
     }
 }
 
-/// Try to decode one message from `buf`. Returns `(message, bytes_consumed)`.
-pub fn decode_message(buf: &[u8]) -> Option<(AdbMessage, usize)> {
+/// Outcome of attempting to decode one ADB message from a byte buffer.
+pub enum DecodeOutcome {
+    /// Not enough bytes for a full frame yet; wait for more.
+    Incomplete,
+    /// A frame was present but failed magic/CRC validation — the stream is
+    /// desynchronised or corrupt and the connection must be torn down.
+    Invalid,
+    /// One message decoded successfully (`message`, `bytes_consumed`).
+    Ok(AdbMessage, usize),
+}
+
+/// Try to decode one message from `buf`.
+///
+/// Beyond framing, this validates the two integrity fields the AOSP wire
+/// protocol requires every recipient to check (`protocol.txt`: "Receipt of an
+/// invalid message header, corrupt message payload ... MUST result in the
+/// closing of the remote connection"):
+///   * `magic` must equal `command ^ 0xffffffff` (otherwise we are not aligned
+///     on a real frame boundary), and
+///   * `data_crc32` must equal the CRC32 of the payload.
+pub fn decode_message(buf: &[u8]) -> DecodeOutcome {
     if buf.len() < 24 {
-        return None;
+        return DecodeOutcome::Incomplete;
     }
     let command = u32::from_le_bytes(buf[0..4].try_into().unwrap());
     let arg0 = u32::from_le_bytes(buf[4..8].try_into().unwrap());
     let arg1 = u32::from_le_bytes(buf[8..12].try_into().unwrap());
     let data_len = u32::from_le_bytes(buf[12..16].try_into().unwrap()) as usize;
+    let crc_stored = u32::from_le_bytes(buf[16..20].try_into().unwrap());
+    let magic = u32::from_le_bytes(buf[20..24].try_into().unwrap());
+    if magic != command ^ 0xffff_ffff {
+        return DecodeOutcome::Invalid;
+    }
     let total = 24 + data_len;
     if buf.len() < total {
-        return None;
+        return DecodeOutcome::Incomplete;
     }
     let data = buf[24..total].to_vec();
-    Some((AdbMessage { command, arg0, arg1, data }, total))
+    if crc_stored != crate::utils::adb_crc32(&data) {
+        return DecodeOutcome::Invalid;
+    }
+    DecodeOutcome::Ok(AdbMessage { command, arg0, arg1, data }, total)
 }
 
 // ---------------------------------------------------------------------------
@@ -256,10 +283,29 @@ struct Actor {
     cmd_tx: mpsc::Sender<ActorCmd>,
     streams: HashMap<u32, StreamState>,
     next_id: u32,
+    /// Max payload *we* are willing to accept (advertised in our CNXN).
     max_data: u32,
+    /// Max payload the *device* is willing to accept, taken from the device's
+    /// CNXN `arg1`. `0` until we learn it. The effective outbound cap is
+    /// `min(max_data, peer_max_data)` per protocol.txt ("payload MUST be <=
+    /// maxdata" — maxdata is the *recipient's* limit).
+    peer_max_data: u32,
     auth: Arc<AuthKey>,
     inbuf: Vec<u8>,
     ready: Arc<Notify>,
+}
+
+impl Actor {
+    /// Effective per-packet cap for *outbound* WRTEs: the smaller of what we
+    /// advertised and what the device advertised. Until the device's CNXN
+    /// arrives, falls back to our own max_data.
+    fn effective_max_data(&self) -> u32 {
+        if self.peer_max_data > 0 {
+            self.max_data.min(self.peer_max_data)
+        } else {
+            self.max_data
+        }
+    }
 }
 
 impl Actor {
@@ -291,7 +337,10 @@ impl Actor {
     /// as soon as we see one — there is no "initial CNXN before auth" in the
     /// real protocol.
     async fn handshake(&mut self) -> Result<()> {
-        let banner = host_tag();
+        // ADB identity string format is "<systemtype>:<serialno>:<banner>"
+        // (protocol.txt). We are the host side, so systemtype = "host" with an
+        // empty serial number.
+        let banner = format!("host::{}", host_tag());
         self.send_raw(&AdbMessage::new(
             A_CNXN,
             ADB_VERSION,
@@ -323,20 +372,30 @@ impl Actor {
                 self.inbuf.len(),
                 hex_dump(&bytes)
             );
-            while let Some((msg, consumed)) = decode_message(&self.inbuf) {
-                self.inbuf.drain(..consumed);
-                debug!(
-                    "handshake decoded cmd={:#x} arg0={} arg1={} len={} data={}",
-                    msg.command, msg.arg0, msg.arg1, msg.data.len(),
-                    hex_dump(&msg.data)
-                );
+            loop {
+                match decode_message(&self.inbuf) {
+                    DecodeOutcome::Ok(msg, consumed) => {
+                        self.inbuf.drain(..consumed);
+                        debug!(
+                            "handshake decoded cmd={:#x} arg0={} arg1={} len={} data={}",
+                            msg.command, msg.arg0, msg.arg1, msg.data.len(),
+                            hex_dump(&msg.data)
+                        );
                 match msg.command {
                     A_CNXN => {
                         // A device CNXN always means "ready & authorized" — it
                         // is the final message of the handshake (sent after a
                         // successful AUTH, or immediately when auth is disabled
                         // on the device). Return on the first one we see.
-                        debug!("recv device CNXN — handshake complete");
+                        // `arg1` carries the device's max payload size; adopt it
+                        // (capped against our own) as the outbound WRTE limit.
+                        if msg.arg1 > 0 {
+                            self.peer_max_data = msg.arg1;
+                        }
+                        debug!(
+                            "recv device CNXN — handshake complete (peer maxdata {})",
+                            self.peer_max_data
+                        );
                         return Ok(());
                     }
                     A_AUTH => match msg.arg0 {
@@ -390,6 +449,14 @@ impl Actor {
                     other => debug!("recv unexpected command during handshake: {:#x}", other),
                 }
             }
+            DecodeOutcome::Incomplete => break,
+            DecodeOutcome::Invalid => {
+                return Err(anyhow::anyhow!(
+                    "handshake: corrupt frame (bad magic/crc) — tearing down"
+                ))
+            }
+        }
+    }
         }
     }
 
@@ -444,16 +511,25 @@ impl Actor {
                         None => break,
                         Some(b) => {
                             self.inbuf.extend_from_slice(&b);
-                            while let Some((msg, consumed)) = decode_message(&self.inbuf) {
-                                self.inbuf.drain(..consumed);
-                                debug!(
-                                    "recv from device: {} arg0={} arg1={} len={}",
-                                    cmd_name(msg.command),
-                                    msg.arg0,
-                                    msg.arg1,
-                                    msg.data.len()
-                                );
-                                self.handle_device_message(msg).await;
+                            loop {
+                                match decode_message(&self.inbuf) {
+                                    DecodeOutcome::Ok(msg, consumed) => {
+                                        self.inbuf.drain(..consumed);
+                                        debug!(
+                                            "recv from device: {} arg0={} arg1={} len={}",
+                                            cmd_name(msg.command),
+                                            msg.arg0,
+                                            msg.arg1,
+                                            msg.data.len()
+                                        );
+                                        self.handle_device_message(msg).await;
+                                    }
+                                    DecodeOutcome::Incomplete => break,
+                                    DecodeOutcome::Invalid => {
+                                        warn!("recv corrupt frame (bad magic/crc) — tearing down connection");
+                                        return;
+                                    }
+                                }
                             }
                         }
                     }
@@ -525,6 +601,11 @@ impl Actor {
             Some(st) if st.remote_id != 0 => (st.remote_id, st.credit),
             _ => return,
         };
+        // Per-packet cap: never emit a WRTE whose payload exceeds the smaller
+        // of our advertised maxdata and the device's (AOSP protocol.txt: the
+        // payload MUST be <= the recipient's maxdata, else the device closes
+        // the link).
+        let max_payload = self.effective_max_data() as usize;
         loop {
             let data = match self.streams.get_mut(&local_id) {
                 Some(st) => match st.pending.pop_front() {
@@ -533,16 +614,26 @@ impl Actor {
                 },
                 None => break,
             };
-            let len = data.len() as u32;
+            // Split an over-long chunk into per-packet pieces so a single large
+            // write (e.g. a big `pull` block or shell stdin) is never stuck
+            // behind the maxdata cap.
+            let chunk = data.len().min(max_payload);
+            let (to_send, rest) = data.split_at(chunk);
+            if !rest.is_empty() {
+                if let Some(st) = self.streams.get_mut(&local_id) {
+                    st.pending.push_front(rest.to_vec());
+                }
+            }
+            let len = to_send.len() as u32;
             if len > credit {
-                self.streams
-                    .get_mut(&local_id)
-                    .unwrap()
-                    .pending
-                    .push_front(data);
+                // Not enough flow-control window for even this piece; re-queue
+                // it whole and stop until the device OKAYs more credit.
+                if let Some(st) = self.streams.get_mut(&local_id) {
+                    st.pending.push_front(to_send.to_vec());
+                }
                 break;
             }
-            let wrte = AdbMessage::new(A_WRTE, local_id, remote_id, data);
+            let wrte = AdbMessage::new(A_WRTE, local_id, remote_id, to_send.to_vec());
             if self.raw_tx.send(wrte.encode()).await.is_err() {
                 return;
             }
@@ -589,6 +680,7 @@ pub async fn spawn_connection(
         streams: HashMap::new(),
         next_id: 1,
         max_data,
+        peer_max_data: 0,
         auth,
         inbuf: Vec::new(),
         ready: ready.clone(),
