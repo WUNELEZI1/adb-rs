@@ -115,6 +115,15 @@ pub fn decode_message(buf: &[u8]) -> DecodeOutcome {
     if magic != command ^ 0xffff_ffff {
         return DecodeOutcome::Invalid;
     }
+    // Defensive bound: a frame whose declared data length is absurd can never
+    // be completed (the bytes will never arrive), and would otherwise leave the
+    // caller stuck in `Incomplete` forever — the actor's run loop has no recv
+    // timeout, so a misaligned stream would silently wedge the connection.
+    // Treat such a frame as corrupt/misaligned rather than waiting endlessly.
+    const MAX_ADB_DATA: usize = 4 * 1024 * 1024;
+    if data_len > MAX_ADB_DATA {
+        return DecodeOutcome::Invalid;
+    }
     let total = 24 + data_len;
     if buf.len() < total {
         return DecodeOutcome::Incomplete;
@@ -349,8 +358,6 @@ impl Actor {
         ))
         .await?;
 
-        let mut sent_signature = false;
-
         loop {
             // Bound the handshake with an inactivity timeout. Without this, a
             // device that never replies (USB debugging off, bad link, transient
@@ -400,35 +407,21 @@ impl Actor {
                     }
                     A_AUTH => match msg.arg0 {
                         ADB_AUTH_TOKEN => {
-                            if !sent_signature {
-                                // Sign the token *alone* (AOSP adbd verifies
-                                // only the token). Sending the wrong payload
-                                // makes the device reject us and request the
-                                // public key.
-                                let sig = self.auth.sign_token(&msg.data)?;
-                                self.send_raw(&AdbMessage::new(
-                                    A_AUTH,
-                                    ADB_AUTH_SIGNATURE,
-                                    0,
-                                    sig,
-                                ))
-                                .await?;
-                                sent_signature = true;
-                                debug!("sent AUTH signature for device token");
-                            } else {
-                                // Our signature was rejected: present our pubkey
-                                // so the user can authorize this host on-device.
-                                let payload =
-                                    self.auth.public_key_string.as_bytes().to_vec();
-                                self.send_raw(&AdbMessage::new(
-                                    A_AUTH,
-                                    ADB_AUTH_RSAPUBLICKEY,
-                                    0,
-                                    payload,
-                                ))
-                                .await?;
-                                info!("device rejected signature; sent public key — approve USB debugging on the device");
-                            }
+                            // Sign the token *alone* (AOSP adbd verifies only
+                            // the token). The device re-issues a TOKEN after the
+                            // user authorizes an unknown key, so we MUST re-sign
+                            // on every TOKEN (no sticky "already signed" flag) —
+                            // otherwise the re-challenge would be answered with a
+                            // public key and first-time pairing would deadlock.
+                            let sig = self.auth.sign_token(&msg.data)?;
+                            self.send_raw(&AdbMessage::new(
+                                A_AUTH,
+                                ADB_AUTH_SIGNATURE,
+                                0,
+                                sig,
+                            ))
+                            .await?;
+                            debug!("sent AUTH signature for device token");
                         }
                         ADB_AUTH_RSAPUBLICKEY => {
                             // Device explicitly requests our public key
@@ -689,4 +682,39 @@ pub async fn spawn_connection(
         actor.run().await;
     });
     Ok(DeviceConnection { cmd_tx, ready })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_rejects_implausible_data_len() {
+        // A header whose magic checks out but whose declared data length is
+        // absurdly large must be rejected as Invalid (not Incomplete), so a
+        // misaligned stream cannot wedge the actor waiting for bytes that will
+        // never arrive.
+        let mut hdr = [0u8; 24];
+        let command = A_CNXN;
+        hdr[0..4].copy_from_slice(&command.to_le_bytes());
+        // 8 MiB >> the 4 MiB defensive cap.
+        hdr[12..16].copy_from_slice(&(8u32 * 1024 * 1024).to_le_bytes());
+        let magic = command ^ 0xffff_ffff;
+        hdr[20..24].copy_from_slice(&magic.to_le_bytes());
+        assert!(matches!(decode_message(&hdr), DecodeOutcome::Invalid));
+    }
+
+    #[test]
+    fn decode_incomplete_when_short() {
+        assert!(matches!(decode_message(&[0u8; 10]), DecodeOutcome::Incomplete));
+    }
+
+    #[test]
+    fn decode_invalid_on_bad_magic() {
+        let mut hdr = [0u8; 24];
+        // Wrong magic (not command ^ 0xffffffff) must be rejected.
+        hdr[0..4].copy_from_slice(&A_CNXN.to_le_bytes());
+        hdr[20..24].copy_from_slice(&0u32.to_le_bytes());
+        assert!(matches!(decode_message(&hdr), DecodeOutcome::Invalid));
+    }
 }
