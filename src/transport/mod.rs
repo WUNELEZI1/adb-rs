@@ -11,6 +11,8 @@ pub mod usb_transport;
 use anyhow::{Context, Result};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, Notify};
 use tracing::{debug, info, warn};
 
@@ -570,9 +572,43 @@ impl Actor {
                 let _ = self.raw_tx.send(okay.encode()).await;
             }
             A_OPEN => {
-                // Device-initiated (reverse) stream: we don't support it; close it.
-                let okay = AdbMessage::new(A_CLSE, msg.arg1, msg.arg0, Vec::new());
+                // Device-initiated (reverse) stream. The payload is the
+                // *host-side* target spec (e.g. "tcp:8081") that adbd has
+                // paired with a device-side connection; the host connects to
+                // it and bridges bytes bidirectionally. No mapping table is
+                // needed — the device tells us exactly where to connect.
+                let remote_id = msg.arg0;
+                let spec = String::from_utf8_lossy(&msg.data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                debug!("device-initiated OPEN (reverse) remote_id={remote_id} spec={spec:?}");
+                if remote_id == 0 || spec.is_empty() {
+                    // Malformed request; refuse.
+                    let clse = AdbMessage::new(A_CLSE, msg.arg1, msg.arg0, Vec::new());
+                    let _ = self.raw_tx.send(clse.encode()).await;
+                    return;
+                }
+                let local_id = self.next_id;
+                self.next_id += 1;
+                let (in_tx, in_rx) = mpsc::channel::<Option<Vec<u8>>>(64);
+                self.streams.insert(
+                    local_id,
+                    StreamState {
+                        in_tx,
+                        remote_id,
+                        credit: self.max_data,
+                        pending: VecDeque::new(),
+                    },
+                );
+                // Acknowledge the open (OKAY(arg0=our id, arg1=device id)).
+                let okay = AdbMessage::new(A_OKAY, local_id, remote_id, Vec::new());
                 let _ = self.raw_tx.send(okay.encode()).await;
+                // Bridge: connect to the host target and pump bytes both ways.
+                let out_tx = self.out_tx.clone();
+                let cmd_tx = self.cmd_tx.clone();
+                tokio::spawn(async move {
+                    bridge_reverse(local_id, &spec, out_tx, cmd_tx, in_rx).await;
+                });
             }
             A_CNXN => {}
             _ => {}
@@ -653,6 +689,58 @@ fn hex_dump(b: &[u8]) -> String {
     s.trim_end().to_string()
 }
 
+/// Bridge a device-initiated (reverse) stream to a host-side TCP target.
+///
+/// `spec` is the host target (e.g. `tcp:8081`); we connect to it and pump
+/// bytes in both directions:
+///   * host target -> device: read the socket, send via `out_tx(local_id)` so
+///     the actor emits `WRTE`s (respecting flow control and maxdata).
+///   * device -> host target: drain `in_rx` (fed by the actor from `WRTE`s)
+///     and write to the socket.
+/// When either side closes, the stream is closed (CLSE to the device).
+async fn bridge_reverse(
+    local_id: u32,
+    spec: &str,
+    out_tx: mpsc::Sender<(u32, Vec<u8>)>,
+    cmd_tx: mpsc::Sender<ActorCmd>,
+    mut in_rx: mpsc::Receiver<Option<Vec<u8>>>,
+) {
+    let sock = match TcpStream::connect(spec).await {
+        Ok(s) => s,
+        Err(e) => {
+            warn!("reverse connect to {spec} failed: {e:#}");
+            let _ = cmd_tx.send(ActorCmd::CloseStream { local_id }).await;
+            return;
+        }
+    };
+    let (mut sr, mut sw) = sock.into_split();
+    let w = out_tx.clone();
+    let c = cmd_tx.clone();
+    let t1 = tokio::spawn(async move {
+        let mut buf = [0u8; 16384];
+        loop {
+            match sr.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if w.send((local_id, buf[..n].to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = c.send(ActorCmd::CloseStream { local_id }).await;
+    });
+    let t2 = tokio::spawn(async move {
+        while let Some(Some(data)) = in_rx.recv().await {
+            if sw.write_all(&data).await.is_err() {
+                break;
+            }
+        }
+        let _ = sw.shutdown().await;
+    });
+    let _ = tokio::join!(t1, t2);
+}
+
 /// Spawn the multiplexing actor over the provided raw byte channels.
 pub async fn spawn_connection(
     raw_rx: mpsc::Receiver<Vec<u8>>,
@@ -687,6 +775,87 @@ pub async fn spawn_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Read one full ADB frame from the actor's output channel.
+    async fn recv_frame(rx: &mut mpsc::Receiver<Vec<u8>>) -> AdbMessage {
+        let mut buf = Vec::new();
+        loop {
+            let b = rx.recv().await.expect("actor channel closed");
+            buf.extend_from_slice(&b);
+            match decode_message(&buf) {
+                DecodeOutcome::Ok(msg, _) => return msg,
+                DecodeOutcome::Incomplete => {}
+                DecodeOutcome::Invalid => panic!("invalid frame"),
+            }
+        }
+    }
+
+    /// A device-initiated OPEN (reverse) must be bridged to the host-side TCP
+    /// target with full bidirectional data flow, without any real device.
+    #[tokio::test]
+    async fn reverse_open_bridges_to_host_tcp() {
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let spec = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+
+            let (raw_tx, raw_rx) = mpsc::channel::<Vec<u8>>(64);
+            let (host_tx, host_rx) = mpsc::channel::<Vec<u8>>(64);
+            let auth = Arc::new(AuthKey::generate().unwrap());
+            let conn = spawn_connection(raw_rx, host_tx, 4096, auth).await.unwrap();
+            let _keep = conn;
+
+            // Device handshake: answer our CNXN with its own.
+            raw_tx
+                .send(
+                    AdbMessage::new(A_CNXN, ADB_VERSION, 4096, b"device::test".to_vec())
+                        .encode(),
+                )
+                .await
+                .unwrap();
+
+            // Device opens a reverse stream toward `spec`.
+            raw_tx
+                .send(AdbMessage::new(A_OPEN, 99, 0, spec.into_bytes()).encode())
+                .await
+                .unwrap();
+
+            // Expect OKAY(local_id, 99).
+            let mut frames = host_rx;
+            let mut local_id = 0;
+            for _ in 0..4 {
+                let m = recv_frame(&mut frames).await;
+                if m.command == A_OKAY && m.arg1 == 99 {
+                    local_id = m.arg0;
+                    break;
+                }
+            }
+            assert_ne!(local_id, 0, "actor never acknowledged the reverse OPEN");
+
+            // The bridge task connects to our listener.
+            let (mut target, _) = listener.accept().await.unwrap();
+
+            // Host target -> device.
+            target.write_all(b"hello").await.unwrap();
+            let m = recv_frame(&mut frames).await;
+            assert_eq!(m.command, A_WRTE, "expected WRTE, got {:?}", m.command);
+            assert_eq!(m.arg0, local_id);
+            assert_eq!(m.arg1, 99);
+            assert_eq!(&m.data, b"hello");
+
+            // Device -> host target.
+            raw_tx
+                .send(AdbMessage::new(A_WRTE, 99, local_id, b"world".to_vec()).encode())
+                .await
+                .unwrap();
+            let mut buf = [0u8; 8];
+            let n = target.read(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], b"world");
+        })
+        .await;
+        result.expect("reverse bridge test timed out");
+    }
 
     #[test]
     fn decode_rejects_implausible_data_len() {

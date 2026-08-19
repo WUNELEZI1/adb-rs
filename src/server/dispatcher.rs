@@ -1,7 +1,7 @@
 //! Request dispatcher: parses `host:` commands, performs device transport
 //! selection, and proxies device-service streams back to the client.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -11,10 +11,31 @@ use tracing::{debug, warn};
 
 use crate::device::state::ConnectionKind;
 use crate::device::DeviceManager;
-use crate::protocol::host::{features, parse_target_addr, render_device_list};
+use crate::protocol::host::{features, parse_target_addr, render_device_list, render_device_list_long};
 use crate::server::packet::{encode_fail, read_local_message, write_okay_data};
 use crate::server::parser::{parse_host, WaitForKind, HostService};
 use crate::transport::{DeviceConnection, StreamReader, StreamWriter};
+
+/// One registered `forward` entry, owned by the server process.
+struct ForwardEntry {
+    local_port: u16,
+    remote_spec: String,
+    /// The accept-loop task; aborting it drops the listener.
+    handle: tokio::task::JoinHandle<()>,
+}
+
+/// Process-wide forward registry (the server is a single process, so a static
+/// is the natural home — entries survive across client connections, matching
+/// how `adb forward` persists until removed or the server exits).
+fn forwards() -> &'static Mutex<Vec<ForwardEntry>> {
+    static FORWARDS: OnceLock<Mutex<Vec<ForwardEntry>>> = OnceLock::new();
+    FORWARDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Extract the port from a local spec like `tcp:6100`.
+fn parse_local_port(spec: &str) -> Option<u16> {
+    spec.strip_prefix("tcp:").and_then(|p| p.parse().ok())
+}
 
 /// Handle a single client connection for its entire lifetime.
 pub async fn handle_connection(
@@ -45,6 +66,10 @@ pub async fn handle_connection(
             }
             HostService::Devices => {
                 let list = render_device_list(&manager).await;
+                write_okay_data(&mut stream, list.as_bytes()).await?;
+            }
+            HostService::DevicesLong => {
+                let list = render_device_list_long(&manager).await;
                 write_okay_data(&mut stream, list.as_bytes()).await?;
             }
             HostService::TrackDevices => {
@@ -139,6 +164,33 @@ pub async fn handle_connection(
             }
             HostService::Forward(spec) => {
                 handle_forward(&mut stream, &manager, &spec).await?;
+            }
+            HostService::ListForward => {
+                let mut out = String::new();
+                for e in forwards().lock().unwrap().iter() {
+                    out.push_str(&format!(
+                        "any\ttcp:{}\t{}\n",
+                        e.local_port, e.remote_spec
+                    ));
+                }
+                write_okay_data(&mut stream, out.as_bytes()).await?;
+            }
+            HostService::ForwardRemove(local) => {
+                // Idempotent remove: OKAY even if nothing matched, like adb.
+                if let Some(port) = parse_local_port(&local) {
+                    let mut fwd = forwards().lock().unwrap();
+                    if let Some(pos) = fwd.iter().position(|e| e.local_port == port) {
+                        let e = fwd.remove(pos);
+                        e.handle.abort();
+                    }
+                }
+                write_okay_data(&mut stream, b"OK").await?;
+            }
+            HostService::ForwardRemoveAll => {
+                for e in forwards().lock().unwrap().drain(..) {
+                    e.handle.abort();
+                }
+                write_okay_data(&mut stream, b"OK").await?;
             }
             HostService::GetState(serial) => {
                 let state = manager
@@ -242,7 +294,7 @@ async fn handle_forward(
     let manager = manager.clone();
     let remote = remote.to_string();
     let fmt_remote = remote.clone();
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         loop {
             let (client, _) = match listener.accept().await {
                 Ok(x) => x,
@@ -256,6 +308,14 @@ async fn handle_forward(
                 }
             });
         }
+    });
+
+    // Register (replacing any previous forward on the same port).
+    forwards().lock().unwrap().retain(|e| e.local_port != local_port);
+    forwards().lock().unwrap().push(ForwardEntry {
+        local_port,
+        remote_spec: fmt_remote.clone(),
+        handle,
     });
 
     let msg = format!("0\tforward tcp:{local_port} ; {fmt_remote}\n");

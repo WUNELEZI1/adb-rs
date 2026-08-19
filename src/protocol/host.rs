@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 
 use anyhow::Result;
 
+use crate::device::state::ConnectionKind;
 use crate::device::DeviceManager;
 
 /// Render the `host:devices` listing. Matches adb's wire format: the fixed
@@ -14,6 +15,21 @@ pub async fn render_device_list(manager: &DeviceManager) -> String {
     let mut out = String::from("List of devices attached\n");
     for d in manager.list().await {
         out.push_str(&format!("{}\t{}\n", d.serial, d.state.as_str()));
+    }
+    out
+}
+
+/// Render the `host:devices-l` long listing: each row gains a transport-kind
+/// column (`usb` / `tcp`) so a client can tell USB from wireless devices
+/// without guessing from the serial format.
+pub async fn render_device_list_long(manager: &DeviceManager) -> String {
+    let mut out = String::from("List of devices attached\n");
+    for d in manager.list().await {
+        let kind = match d.kind {
+            ConnectionKind::Usb => "usb",
+            ConnectionKind::Tcp => "tcp",
+        };
+        out.push_str(&format!("{}\t{}\t{}\n", d.serial, d.state.as_str(), kind));
     }
     out
 }

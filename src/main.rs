@@ -119,7 +119,22 @@ enum Commands {
         specs: Vec<String>,
     },
     /// Forward a local TCP port to a device port.
-    Forward { local: String, remote: String },
+    Forward {
+        /// List current forwards.
+        #[arg(long)]
+        list: bool,
+        /// Remove a forward by local spec (tcp:PORT).
+        #[arg(long, value_name = "LOCAL")]
+        remove: Option<String>,
+        /// Remove all forwards.
+        #[arg(long)]
+        remove_all: bool,
+        /// Do not fail if the local port is already bound.
+        #[arg(long)]
+        no_rebind: bool,
+        /// Local and remote specs: tcp:PORT tcp:PORT.
+        specs: Vec<String>,
+    },
     /// Restart adbd as root.
     Root,
     /// Restart adbd, dropping root privileges.
@@ -336,8 +351,27 @@ async fn main() -> Result<()> {
                     };
                     command::reverse::run(&mut client, cli.serial.as_deref(), &args).await?
                 }
-                Commands::Forward { local, remote } => {
-                    command::forward::run(&mut client, &local, &remote).await?
+                Commands::Forward { list, remove, remove_all, no_rebind, specs } => {
+                    use command::forward::ForwardArgs;
+                    let args = if list {
+                        ForwardArgs::List
+                    } else if let Some(local) = remove {
+                        ForwardArgs::Remove(local)
+                    } else if remove_all {
+                        ForwardArgs::RemoveAll
+                    } else {
+                        if specs.len() != 2 {
+                            anyhow::bail!(
+                                "usage: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>"
+                            );
+                        }
+                        ForwardArgs::Forward {
+                            local: specs[0].clone(),
+                            remote: specs[1].clone(),
+                            no_rebind,
+                        }
+                    };
+                    command::forward::run(&mut client, &args).await?
                 }
                 Commands::Root => {
                     command::root::run(&mut client, cli.serial.as_deref(), false).await?

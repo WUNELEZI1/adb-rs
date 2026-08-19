@@ -16,6 +16,8 @@ pub enum WaitForKind {
 pub enum HostService {
     Version,
     Devices,
+    /// `host:devices-l` — long listing with a transport-kind column.
+    DevicesLong,
     TrackDevices,
     /// `host:features` — the comma-separated capability string.
     Features,
@@ -30,7 +32,14 @@ pub enum HostService {
     SerialService { serial: String, service: String },
     /// `host:wait-for-any` / `host:wait-for-usb` / `host:wait-for-local`.
     WaitFor(WaitForKind),
+    /// `host:forward:<spec>` (spec may carry a `norebind:` prefix).
     Forward(String),
+    /// `host:list-forward` — enumerate registered host forwards.
+    ListForward,
+    /// `host:forward:remove:<local-spec>` — remove one forward.
+    ForwardRemove(String),
+    /// `host:forward:remove-all` — remove every forward.
+    ForwardRemoveAll,
     GetState(String),
     /// Identity probe: only `adb-rs` answers this. Lets the client confirm the
     /// daemon on port 5037 is ours and not a foreign `adb.exe`.
@@ -42,7 +51,8 @@ pub fn parse_host(service: &str) -> Option<HostService> {
     let s = service.strip_prefix("host:")?;
     Some(match s {
         "version" => HostService::Version,
-        "devices" | "devices-l" => HostService::Devices,
+        "devices" => HostService::Devices,
+        "devices-l" => HostService::DevicesLong,
         "track-devices" => HostService::TrackDevices,
         "features" => HostService::Features,
         "kill" => HostService::Kill,
@@ -59,7 +69,15 @@ pub fn parse_host(service: &str) -> Option<HostService> {
             } else if let Some(rest) = s.strip_prefix("disconnect") {
                 HostService::Disconnect(rest.strip_prefix(':').unwrap_or("").to_string())
             } else if let Some(rest) = s.strip_prefix("forward:") {
-                HostService::Forward(rest.to_string())
+                if rest == "remove-all" {
+                    HostService::ForwardRemoveAll
+                } else if let Some(r) = rest.strip_prefix("remove:") {
+                    HostService::ForwardRemove(r.to_string())
+                } else {
+                    HostService::Forward(rest.to_string())
+                }
+            } else if s == "list-forward" {
+                HostService::ListForward
             } else if let Some(rest) = s.strip_prefix("get-state:") {
                 HostService::GetState(rest.to_string())
             } else if s == "adb-rs" {
