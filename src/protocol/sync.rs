@@ -98,7 +98,7 @@ pub async fn sync_stat<S: AsyncRead + AsyncWrite + Unpin>(
         bail!("sync_stat: expected STAT reply, got {id:?}");
     }
     let body = sync_read_exact(stream, len as usize).await?;
-    Ok(parse_stat(&body))
+    parse_stat(&body)
 }
 
 /// List a remote directory. Returns one [`DirEntry`] per child (`.` and `..`
@@ -132,13 +132,16 @@ pub async fn sync_quit<S: AsyncWrite + Unpin>(stream: &mut S) -> Result<()> {
 }
 
 /// Parse the 12-byte `STAT` payload: mode (BE), size (BE), mtime (BE).
-pub(crate) fn parse_stat(body: &[u8]) -> FileStat {
+pub(crate) fn parse_stat(body: &[u8]) -> Result<FileStat> {
+    if body.len() < 12 {
+        bail!("sync STAT payload too short ({} bytes)", body.len());
+    }
     let u32be = |o: usize| u32::from_be_bytes(body[o..o + 4].try_into().unwrap());
-    FileStat {
+    Ok(FileStat {
         mode: u32be(0),
         size: u32be(4) as u64,
         mtime: u32be(8) as u64,
-    }
+    })
 }
 
 /// Parse a `DENT` payload: mode, size, mtime, namelen (all BE u32) followed by
@@ -160,9 +163,15 @@ pub(crate) fn parse_dent(body: &[u8]) -> Result<DirEntry> {
     Ok(DirEntry { name, mode, size, mtime })
 }
 
-/// Build a `sync:` SEND argument for a regular file: `<remote>\0<mode>`.
+/// Build a `sync:` SEND argument for a file or directory: `<remote>,<mode>`.
+///
+/// The separator is a comma and the mode is the full `st_mode` value in
+/// DECIMAL — AOSP's `do_send` splits on the *last* comma and parses the tail
+/// with `strtoul(..., 0)`; the adb client sends e.g. `33188` for a regular
+/// file (`0o100644`) and `16877` for a directory (`0o40755`). A NUL separator
+/// or a `0o`-prefixed mode would be rejected (`missing , in ID_SEND`).
 pub(crate) fn send_arg(remote: &str, mode: u32) -> String {
-    format!("{remote}\0{mode:#o}")
+    format!("{remote},{mode}")
 }
 
 #[cfg(test)]
@@ -175,7 +184,7 @@ mod tests {
         b.extend_from_slice(&0o100644u32.to_be_bytes()); // regular file
         b.extend_from_slice(&1234u32.to_be_bytes());
         b.extend_from_slice(&1_700_000_000u32.to_be_bytes());
-        let s = parse_stat(&b);
+        let s = parse_stat(&b).unwrap();
         assert_eq!(s.mode, 0o100644);
         assert_eq!(s.size, 1234);
         assert_eq!(s.mtime, 1_700_000_000);

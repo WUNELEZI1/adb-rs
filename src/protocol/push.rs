@@ -25,8 +25,10 @@ pub async fn push_file<S: AsyncRead + AsyncWrite + Unpin>(
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // SEND argument format: "<remote-path>\0<mode in octal>".
-    let arg = send_arg(remote, 0o644);
+    // SEND argument: "<remote>,<mode>" — full st_mode in decimal. A regular
+    // file is S_IFREG|0644 = 0o100644 = 33188 (AOSP `do_send` splits on the
+    // comma and applies `mode &= 0777` itself).
+    let arg = send_arg(remote, 0o100644);
     sync_write(stream, b"SEND", arg.as_bytes()).await?;
 
     let mut file = File::open(local).await?;
@@ -57,13 +59,14 @@ pub async fn push_file<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// Create a remote directory by sending a `SEND` whose path ends with `/`.
-/// `adbd` interprets a trailing slash as a directory and `mkdir -p`s it.
+/// `adbd` interprets the S_IFDIR mode (0o40755 = 16877) as "make a directory"
+/// and `mkdir -p`s the path.
 pub async fn push_dir<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     remote: &str,
 ) -> Result<()> {
     let dir = remote.trim_end_matches('/').to_string() + "/";
-    let arg = send_arg(&dir, 0o755);
+    let arg = send_arg(&dir, 0o40755);
     sync_write(stream, b"SEND", arg.as_bytes()).await?;
     sync_write(stream, b"DONE", &[0u8; 4]).await?;
     let (id, len) = sync_read_header(stream).await?;
