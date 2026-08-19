@@ -1,9 +1,10 @@
 //! ADB *local* protocol codec (the `host:` protocol spoken between the client
 //! and the server on 127.0.0.1:5037).
 //!
-//! Every message is framed as a 4-digit uppercase hex length followed by the
-//! payload bytes. Status replies are the literal 4 bytes `OKAY` / `FAIL`,
-//! optionally followed by a length-prefixed payload.
+//! Every message is framed as a 4-digit lowercase-hex length (matching AOSP's
+//! `snprintf("%04x", len)`) followed by the payload bytes. Status replies are
+//! the literal 4 bytes `OKAY` / `FAIL`, optionally followed by a
+//! length-prefixed payload.
 
 use std::io;
 use std::str::from_utf8;

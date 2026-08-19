@@ -217,10 +217,11 @@ async fn main() -> Result<()> {
                 );
                 match transport::usb_transport::connect_usb(dev, auth.clone()).await {
                     Ok((conn, serial)) => {
-                        // Probe the handshake with a short timeout so a decoy
+                        // Probe the handshake with a bounded timeout so a decoy
                         // interface (one that opens but never speaks ADB) doesn't
-                        // block for the full COMMAND_TIMEOUT.
-                        match tokio::time::timeout(std::time::Duration::from_secs(4), conn.wait_ready()).await {
+                        // block forever; 20s also leaves room for the first-time
+                        // on-device approval dialog.
+                        match tokio::time::timeout(std::time::Duration::from_secs(20), conn.wait_ready()).await {
                             Ok(()) => {
                                 tracing::info!("handshake complete on serial={serial}");
                                 connected = Some((conn, serial));

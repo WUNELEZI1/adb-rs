@@ -24,7 +24,12 @@ pub const ADB_VERSION: u32 = 0x0100_0000;
 /// Maximum payload size negotiated for TCP transports.
 pub const ADB_MAX_DATA_TCP: u32 = 256 * 1024;
 /// Maximum payload size for USB transports.
-pub const ADB_MAX_DATA_USB: u32 = 16 * 1024;
+///
+/// Matches AOSP `MAX_PAYLOAD_USB` (256 KiB). Older adbd advertise their own
+/// (smaller) value in the CNXN reply; we obey the negotiated minimum on
+/// outbound writes and stream-parse inbound data, so a larger value is safe
+/// and gives higher throughput on modern devices.
+pub const ADB_MAX_DATA_USB: u32 = 256 * 1024;
 
 // ADB transport command identifiers ("CNXN", "AUTH", ... as little-endian u32).
 pub const A_SYNC: u32 = 0x434e_5953;
@@ -304,6 +309,10 @@ struct Actor {
     auth: Arc<AuthKey>,
     inbuf: Vec<u8>,
     ready: Arc<Notify>,
+    /// Set once we present our public key during first-time pairing; the
+    /// device then waits for the user to approve on-screen (handshake bound
+    /// widens from 15s to 300s while this is true).
+    awaiting_confirm: bool,
 }
 
 impl Actor {
@@ -366,10 +375,22 @@ impl Actor {
             // drop) would leave the actor blocked on `raw_rx.recv()` forever,
             // holding the USB handle. Timing out lets the actor drop, release
             // the handle, and allow a clean re-probe.
-            let recv = tokio::time::timeout(std::time::Duration::from_secs(15), self.raw_rx.recv());
+            //
+            // Once we have presented our public key (first-time pairing), the
+            // device waits for the user to approve USB debugging **on screen**;
+            // give that ample time instead of the short inactivity bound.
+            let timeout_secs = if self.awaiting_confirm { 300 } else { 15 };
+            let recv = tokio::time::timeout(
+                std::time::Duration::from_secs(timeout_secs),
+                self.raw_rx.recv(),
+            );
             let bytes = match recv.await {
                 Ok(Some(b)) => b,
                 Ok(None) => return Err(anyhow::anyhow!("device link closed during handshake")),
+                Err(_) if self.awaiting_confirm => return Err(anyhow::anyhow!(
+                    "device handshake timed out while waiting for on-device approval \
+                     (300s) — did you tap \"Allow\" in the USB debugging dialog?"
+                )),
                 Err(_) => return Err(anyhow::anyhow!(
                     "device handshake timed out (no reply within 15s — is USB debugging enabled?)"
                 )),
@@ -437,6 +458,7 @@ impl Actor {
                                 payload,
                             ))
                             .await?;
+                            self.awaiting_confirm = true;
                             info!("device requested public key — approve USB debugging on the device");
                         }
                         _ => debug!("recv AUTH subcommand {}", msg.arg0),
@@ -765,6 +787,7 @@ pub async fn spawn_connection(
         auth,
         inbuf: Vec::new(),
         ready: ready.clone(),
+        awaiting_confirm: false,
     };
     tokio::spawn(async move {
         actor.run().await;

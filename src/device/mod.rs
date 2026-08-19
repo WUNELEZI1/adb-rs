@@ -20,7 +20,6 @@ use crate::device::tcp::connect_tcp;
 use crate::device::usb::{connect_usb_device, discover_usb};
 use crate::transport::usb_transport::UsbDevice;
 use crate::transport::DeviceConnection;
-use crate::utils::COMMAND_TIMEOUT;
 
 /// A device tracked by the manager.
 #[derive(Clone)]
@@ -243,7 +242,10 @@ impl DeviceManager {
     }
 
     async fn wait_ready(&self, conn: DeviceConnection, serial: &str) -> Result<()> {
-        match tokio::time::timeout(COMMAND_TIMEOUT, conn.wait_ready()).await {
+        // 60s: comfortably covers first-time pairing (after we present our
+        // public key the device waits for the user to tap "Allow" in the USB
+        // debugging dialog), while still bounding a truly silent device.
+        match tokio::time::timeout(Duration::from_secs(60), conn.wait_ready()).await {
             Ok(()) => Ok(()),
             Err(_) => {
                 warn!("device {serial} did not complete handshake in time");

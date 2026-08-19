@@ -218,8 +218,8 @@ mod imp {
         // can reset it off the bus ("device gone"), so we only clear after
         // sustained stalls.
         let mut stall_count = 0u32;
+        let mut buf = vec![0u8; ADB_MAX_DATA_USB as usize];
         loop {
-            let mut buf = vec![0u8; ADB_MAX_DATA_USB as usize];
             match shared
                 .handle
                 .read_bulk(bulk_in, &mut buf, Duration::from_millis(1000))
@@ -231,9 +231,8 @@ mod imp {
                         std::thread::sleep(Duration::from_millis(1));
                         continue;
                     }
-                    buf.truncate(n);
                     debug!("usb bulk-in received {n} bytes");
-                    if dev_tx.blocking_send(buf).is_err() {
+                    if dev_tx.blocking_send(buf[..n].to_vec()).is_err() {
                         break;
                     }
                 }
