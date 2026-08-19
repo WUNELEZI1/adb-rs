@@ -141,11 +141,10 @@ async fn main() -> Result<()> {
             let mut connected = None;
             for dev in &devices {
                 tracing::info!(
-                    "trying vid={:04x} pid={:04x} mi={} path={}",
+                    "trying vid={:04x} pid={:04x} iface={}",
                     dev.vendor_id,
                     dev.product_id,
-                    transport::usb_transport::mi_index(&dev.device_path),
-                    dev.device_path
+                    dev.iface
                 );
                 match transport::usb_transport::connect_usb(dev, auth.clone()).await {
                     Ok((conn, serial)) => {

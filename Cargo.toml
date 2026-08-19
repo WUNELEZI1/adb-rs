@@ -11,20 +11,14 @@ name = "adb-rs"
 path = "src/main.rs"
 
 [dependencies]
-# USB device communication. We talk to WinUSB directly (SetupAPI +
-# `WinUsb_*`) instead of going through `nusb`, because nusb's Windows backend
-# opens the *parent* composite node and then fails to resolve the `MI_xx`
-# child PDO on MediaTek composite devices (`claim ADB interface 1: Interface
-# not found`). Opening each `MI_xx` interface node directly mirrors what
-# `adb.exe` does and needs no `claim_interface` step.
-windows-sys = { version = "=0.61.2", features = [
-    "Win32_Devices_Usb",
-    "Win32_Devices_DeviceAndDriverInstallation",
-    "Win32_Devices_Properties",
-    "Win32_Foundation",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-] }
+# USB device communication. `rusb` is a Rust binding to libusb (vendored, so
+# no system libusb.dll is required). libusb's Windows backend drives WinUSB
+# directly and enumerates/claims the ADB interface correctly for MediaTek and
+# other composite devices — the manual `SetupAPI` + `WinUsb_Initialize` path we
+# used before returned ERROR_INVALID_HANDLE on a WinUSB-backed node, so we
+# delegate the fragile FFI to libusb (the same approach `cocool97/adb_client`
+# uses).
+rusb = { version = "0.9", features = ["vendored"] }
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 # Command-line parsing
