@@ -11,13 +11,16 @@ pub async fn run(
     client: &mut AdbClient,
     serial: Option<&str>,
     command: Vec<String>,
+    term: Option<&str>,
+    cols: Option<u16>,
+    rows: Option<u16>,
 ) -> Result<()> {
     let serial = resolve_serial(client, serial).await?;
     client.transport(&serial).await?;
     let service = if command.is_empty() {
-        shell_service("") // interactive shell
+        shell_service("", term, cols, rows) // interactive shell
     } else {
-        shell_service(&command.join(" "))
+        shell_service(&command.join(" "), term, cols, rows)
     };
     client.open_device_service(&service).await?;
     let stream = client.into_stream();

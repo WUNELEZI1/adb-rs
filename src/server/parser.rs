@@ -1,17 +1,35 @@
 //! Parser for `host:` service requests received from clients.
 
+/// Which transport a `wait-for-*` request should wait on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitForKind {
+    /// Any online device (USB or TCP).
+    Any,
+    /// A USB-connected device.
+    Usb,
+    /// A TCP-connected device.
+    Local,
+}
+
 /// A parsed `host:` service request.
 #[derive(Debug)]
 pub enum HostService {
     Version,
     Devices,
     TrackDevices,
+    /// `host:features` — the comma-separated capability string.
+    Features,
     Connect(String),
     Disconnect(String),
     Kill,
     Transport(String),
     TransportUsb,
     TransportLocal,
+    /// `host-serial:<serial>:<service>` — select a device and open a device
+    /// service in a single round-trip.
+    SerialService { serial: String, service: String },
+    /// `host:wait-for-any` / `host:wait-for-usb` / `host:wait-for-local`.
+    WaitFor(WaitForKind),
     Forward(String),
     GetState(String),
     /// Identity probe: only `adb-rs` answers this. Lets the client confirm the
@@ -26,9 +44,13 @@ pub fn parse_host(service: &str) -> Option<HostService> {
         "version" => HostService::Version,
         "devices" | "devices-l" => HostService::Devices,
         "track-devices" => HostService::TrackDevices,
+        "features" => HostService::Features,
         "kill" => HostService::Kill,
         "transport-usb" => HostService::TransportUsb,
         "transport-local" => HostService::TransportLocal,
+        "wait-for-any" => HostService::WaitFor(WaitForKind::Any),
+        "wait-for-usb" => HostService::WaitFor(WaitForKind::Usb),
+        "wait-for-local" => HostService::WaitFor(WaitForKind::Local),
         _ => {
             if let Some(rest) = s.strip_prefix("transport:") {
                 HostService::Transport(rest.to_string())
@@ -42,6 +64,17 @@ pub fn parse_host(service: &str) -> Option<HostService> {
                 HostService::GetState(rest.to_string())
             } else if s == "adb-rs" {
                 HostService::Probe
+            } else if let Some(rest) = s.strip_prefix("serial:") {
+                // `host-serial:<serial>:<service>` (serial may itself contain
+                // ':'). Split at the *last* ':' so a TCP serial like
+                // `192.168.0.1:5555` is preserved intact.
+                let idx = rest.rfind(':')?;
+                let serial = rest[..idx].to_string();
+                let svc = rest[idx + 1..].to_string();
+                if serial.is_empty() || svc.is_empty() {
+                    return None;
+                }
+                HostService::SerialService { serial, service: svc }
             } else {
                 return None;
             }

@@ -36,6 +36,10 @@ pub struct ManagedDevice {
 pub struct DeviceManager {
     inner: Arc<Mutex<HashMap<String, ManagedDevice>>>,
     auth: Arc<AuthKey>,
+    /// Notified whenever the device set changes (after each USB refresh /
+    /// TCP connect / disconnect). `track-devices` and `wait-for-*` subscribe
+    /// to this so they don't have to poll on a timer.
+    changed: Arc<Notify>,
 }
 
 impl DeviceManager {
@@ -43,7 +47,23 @@ impl DeviceManager {
         Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
             auth,
+            changed: Arc::new(Notify::new()),
         }
+    }
+
+    /// A notify that fires on every change to the managed device set.
+    pub fn changed(&self) -> Arc<Notify> {
+        self.changed.clone()
+    }
+
+    /// Return the serial of the first device matching `kind` (or any device
+    /// when `kind` is `None`) that is in the `device` (online) state.
+    pub async fn first_matching(&self, kind: Option<ConnectionKind>) -> Option<String> {
+        self.list()
+            .await
+            .into_iter()
+            .find(|d| d.state == DeviceState::Online && kind.map_or(true, |k| d.kind == k))
+            .map(|d| d.serial)
     }
 
     pub async fn list(&self) -> Vec<ManagedDevice> {
@@ -69,6 +89,7 @@ impl DeviceManager {
 
     pub async fn remove(&self, serial: &str) {
         self.inner.lock().await.remove(serial);
+        self.changed.notify_waiters();
     }
 
     /// Connect to a TCP device and register it under `<ip>:<port>`.
@@ -89,6 +110,7 @@ impl DeviceManager {
                 addr: Some(addr),
             },
         );
+        self.changed.notify_waiters();
         info!("connected TCP device");
         Ok(())
     }
@@ -190,6 +212,9 @@ impl DeviceManager {
                 info!("connected USB device");
             }
         }
+        // Wake `track-devices` / `wait-for-*` subscribers (even on a no-op
+        // refresh, so they re-check the current set rather than hang forever).
+        self.changed.notify_waiters();
         Ok(())
     }
 

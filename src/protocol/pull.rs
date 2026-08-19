@@ -4,15 +4,14 @@ use std::path::Path;
 
 use anyhow::Result;
 use tokio::fs::File;
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 use crate::protocol::push::SYNC_DATA_MAX;
 use crate::protocol::sync::{sync_read_exact, sync_read_header, sync_write};
 
 /// Pull `remote` from the device into a local file, reporting progress in bytes.
-pub async fn pull_file(
-    stream: &mut TcpStream,
+pub async fn pull_file<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
     remote: &str,
     local: &Path,
     mut on_progress: impl FnMut(u64),

@@ -53,7 +53,18 @@ enum Commands {
     /// Disconnect a TCP device (host:port) or all.
     Disconnect { target: Option<String> },
     /// Run a shell command on the device (or an interactive shell).
-    Shell { command: Vec<String> },
+    Shell {
+        /// Terminal type to request (e.g. xterm, vt100).
+        #[arg(long)]
+        term: Option<String>,
+        /// PTY width in columns.
+        #[arg(long)]
+        cols: Option<u16>,
+        /// PTY height in rows.
+        #[arg(long)]
+        rows: Option<u16>,
+        command: Vec<String>,
+    },
     /// Push a local file to the device.
     Push { local: String, remote: String },
     /// Pull a file from the device.
@@ -64,6 +75,49 @@ enum Commands {
     Reboot { mode: Option<String> },
     /// Stream device logcat.
     Logcat,
+    /// List a device directory (via the sync LIST protocol).
+    Ls {
+        /// Long format: mode, size, mtime.
+        #[arg(long)]
+        long: bool,
+        /// Recurse into subdirectories.
+        #[arg(short = 'R')]
+        recursive: bool,
+        remote: String,
+    },
+    /// Wait until a device matching KIND is online (device|usb|local).
+    WaitForDevice {
+        #[arg(value_name = "KIND", default_value = "device")]
+        kind: String,
+        /// Give up after this many seconds.
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
+    /// Capture the device screen to a PNG file.
+    Screencap { output: Option<String> },
+    /// Send a command to the emulator console.
+    Emu { command: Vec<String> },
+    /// List debuggable Java process ids.
+    Jdwp,
+    /// Restart adbd listening on TCP on <port>.
+    Tcpip { port: u16 },
+    /// Device-side port forwarding (inverse of forward).
+    Reverse {
+        /// List current reverse forwards.
+        #[arg(long)]
+        list: bool,
+        /// Remove a reverse forward by device-side spec (tcp:PORT).
+        #[arg(long, value_name = "LOCAL")]
+        remove: Option<String>,
+        /// Remove all reverse forwards.
+        #[arg(long)]
+        remove_all: bool,
+        /// Do not fail if the device-side port is already bound.
+        #[arg(long)]
+        no_rebind: bool,
+        /// Device-side and host-side specs: tcp:PORT tcp:PORT.
+        specs: Vec<String>,
+    },
     /// Forward a local TCP port to a device port.
     Forward { local: String, remote: String },
     /// Restart adbd as root.
@@ -206,8 +260,16 @@ async fn main() -> Result<()> {
                     let data = client.host_command(&format!("host:disconnect:{t}")).await?;
                     print!("{}", String::from_utf8_lossy(&data));
                 }
-                Commands::Shell { command } => {
-                    command::shell::run(&mut client, cli.serial.as_deref(), command).await?
+                Commands::Shell { command, term, cols, rows } => {
+                    command::shell::run(
+                        &mut client,
+                        cli.serial.as_deref(),
+                        command,
+                        term.as_deref(),
+                        cols,
+                        rows,
+                    )
+                    .await?
                 }
                 Commands::Push { local, remote } => {
                     command::push::run(&mut client, cli.serial.as_deref(), &local, &remote).await?
@@ -224,6 +286,55 @@ async fn main() -> Result<()> {
                 }
                 Commands::Logcat => {
                     command::logcat::run(&mut client, cli.serial.as_deref()).await?
+                }
+                Commands::Ls { long, recursive, remote } => {
+                    let opts = command::ls::LsOpts { long, recursive };
+                    command::ls::run(&mut client, cli.serial.as_deref(), &remote, opts).await?
+                }
+                Commands::WaitForDevice { kind, timeout } => {
+                    let k = match kind.as_str() {
+                        "device" => command::wait_for_device::WaitKind::Any,
+                        "usb" => command::wait_for_device::WaitKind::Usb,
+                        "local" => command::wait_for_device::WaitKind::Local,
+                        other => anyhow::bail!(
+                            "unknown wait-for kind: {other} (expected device|usb|local)"
+                        ),
+                    };
+                    let t = timeout.map(std::time::Duration::from_secs);
+                    command::wait_for_device::run(&mut client, k, t).await?
+                }
+                Commands::Screencap { output } => {
+                    command::screencap::run(&mut client, cli.serial.as_deref(), output.as_deref())
+                        .await?
+                }
+                Commands::Emu { command } => command::emu::run(&command).await?,
+                Commands::Jdwp => {
+                    command::jdwp::run(&mut client, cli.serial.as_deref()).await?
+                }
+                Commands::Tcpip { port } => {
+                    command::tcpip::run(&mut client, cli.serial.as_deref(), port).await?
+                }
+                Commands::Reverse { list, remove, remove_all, no_rebind, specs } => {
+                    use command::reverse::ReverseArgs;
+                    let args = if list {
+                        ReverseArgs::List
+                    } else if let Some(local) = remove {
+                        ReverseArgs::Remove(local)
+                    } else if remove_all {
+                        ReverseArgs::RemoveAll
+                    } else {
+                        if specs.len() != 2 {
+                            anyhow::bail!(
+                                "usage: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>"
+                            );
+                        }
+                        ReverseArgs::Forward {
+                            local: specs[0].clone(),
+                            remote: specs[1].clone(),
+                            no_rebind,
+                        }
+                    };
+                    command::reverse::run(&mut client, cli.serial.as_deref(), &args).await?
                 }
                 Commands::Forward { local, remote } => {
                     command::forward::run(&mut client, &local, &remote).await?

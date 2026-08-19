@@ -4,17 +4,16 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use tokio::fs::File;
-use tokio::io::AsyncReadExt;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
-use crate::protocol::sync::{sync_read_exact, sync_read_header, sync_write};
+use crate::protocol::sync::{send_arg, sync_read_exact, sync_read_header, sync_write};
 
 /// Maximum chunk size for a single `DATA` packet (64 KiB).
 pub const SYNC_DATA_MAX: usize = 65536;
 
 /// Push a local file to `remote` on the device, reporting progress in bytes.
-pub async fn push_file(
-    stream: &mut TcpStream,
+pub async fn push_file<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
     local: &Path,
     remote: &str,
     mut on_progress: impl FnMut(u64),
@@ -26,8 +25,8 @@ pub async fn push_file(
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // SEND argument format: "<remote-path>\0<mode in decimal>".
-    let arg = format!("{remote}\0{:#o}", 0o644);
+    // SEND argument format: "<remote-path>\0<mode in octal>".
+    let arg = send_arg(remote, 0o644);
     sync_write(stream, b"SEND", arg.as_bytes()).await?;
 
     let mut file = File::open(local).await?;
@@ -53,6 +52,24 @@ pub async fn push_file(
     if &id == b"FAIL" {
         let msg = sync_read_exact(stream, len as usize).await?;
         anyhow::bail!("adb push failed: {}", String::from_utf8_lossy(&msg));
+    }
+    Ok(())
+}
+
+/// Create a remote directory by sending a `SEND` whose path ends with `/`.
+/// `adbd` interprets a trailing slash as a directory and `mkdir -p`s it.
+pub async fn push_dir<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    remote: &str,
+) -> Result<()> {
+    let dir = remote.trim_end_matches('/').to_string() + "/";
+    let arg = send_arg(&dir, 0o755);
+    sync_write(stream, b"SEND", arg.as_bytes()).await?;
+    sync_write(stream, b"DONE", &[0u8; 4]).await?;
+    let (id, len) = sync_read_header(stream).await?;
+    if &id == b"FAIL" {
+        let msg = sync_read_exact(stream, len as usize).await?;
+        anyhow::bail!("adb push (mkdir) failed: {}", String::from_utf8_lossy(&msg));
     }
     Ok(())
 }

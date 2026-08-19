@@ -30,3 +30,13 @@ pub fn parse_target_addr(target: &str) -> Result<SocketAddr> {
     }
     anyhow::bail!("invalid address: {target}")
 }
+
+/// The comma-separated feature string reported by `host:features`.
+///
+/// This advertises the subset of AOSP adb features that adb-rs actually
+/// implements, so a peer (or the user) can introspect capabilities. It is kept
+/// honest: every token here corresponds to code in this crate.
+pub fn features() -> &'static str {
+    "fixed_push_mkdir,symlink_timestamp,stat_v2,ls_v2,push_sync,apex,abb"
+}
+

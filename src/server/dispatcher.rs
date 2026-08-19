@@ -11,9 +11,9 @@ use tracing::{debug, warn};
 
 use crate::device::state::ConnectionKind;
 use crate::device::DeviceManager;
-use crate::protocol::host::{parse_target_addr, render_device_list};
+use crate::protocol::host::{features, parse_target_addr, render_device_list};
 use crate::server::packet::{encode_fail, read_local_message, write_okay_data};
-use crate::server::parser::{parse_host, HostService};
+use crate::server::parser::{parse_host, WaitForKind, HostService};
 use crate::transport::{DeviceConnection, StreamReader, StreamWriter};
 
 /// Handle a single client connection for its entire lifetime.
@@ -43,9 +43,30 @@ pub async fn handle_connection(
                 // ADB protocol version (decimal 42 -> "002a").
                 write_okay_data(&mut stream, b"002a").await?;
             }
-            HostService::Devices | HostService::TrackDevices => {
+            HostService::Devices => {
                 let list = render_device_list(&manager).await;
                 write_okay_data(&mut stream, list.as_bytes()).await?;
+            }
+            HostService::TrackDevices => {
+                // Emit an initial OKAY (no payload); thereafter re-emit the
+                // device list on every change to the managed set until the
+                // client disconnects or the server shuts down.
+                stream.write_all(b"OKAY").await?;
+                stream.flush().await?;
+                let changed = manager.changed();
+                loop {
+                    let list = render_device_list(&manager).await;
+                    stream.write_all(list.as_bytes()).await?;
+                    stream.flush().await?;
+                    tokio::select! {
+                        _ = shutdown.notified() => break,
+                        _ = changed.notified() => {}
+                    }
+                }
+                break;
+            }
+            HostService::Features => {
+                write_okay_data(&mut stream, features().as_bytes()).await?;
             }
             HostService::Connect(target) => {
                 handle_connect(&mut stream, &manager, &target).await?;
@@ -72,6 +93,18 @@ pub async fn handle_connection(
                 let svc = read_local_message(&mut stream).await?;
                 let svc_str = String::from_utf8_lossy(&svc).to_string();
                 proxy_device(stream, &conn, &svc_str).await?;
+                break;
+            }
+            HostService::SerialService { serial, service } => {
+                let conn = match manager.get(&serial).await {
+                    Some(c) => c,
+                    None => {
+                        stream.write_all(&encode_fail("device not found")).await?;
+                        continue;
+                    }
+                };
+                stream.write_all(b"OKAY").await?;
+                proxy_device(stream, &conn, &service).await?;
                 break;
             }
             HostService::TransportUsb => {
@@ -114,6 +147,31 @@ pub async fn handle_connection(
                     .map(|_| "device")
                     .unwrap_or("offline");
                 write_okay_data(&mut stream, state.as_bytes()).await?;
+            }
+            HostService::WaitFor(kind) => {
+                // Server-side `host:wait-for-*`: block until a matching online
+                // device appears (or the server shuts down), then OKAY. The
+                // client-side `wait-for-device` command polls `host:devices`
+                // instead; this branch serves clients that use the host
+                // service form directly.
+                let conn_kind = match kind {
+                    WaitForKind::Any => None,
+                    WaitForKind::Usb => Some(ConnectionKind::Usb),
+                    WaitForKind::Local => Some(ConnectionKind::Tcp),
+                };
+                let changed = manager.changed();
+                loop {
+                    if manager.first_matching(conn_kind).await.is_some() {
+                        stream.write_all(b"OKAY").await?;
+                        stream.flush().await?;
+                        break;
+                    }
+                    tokio::select! {
+                        _ = shutdown.notified() => break,
+                        _ = changed.notified() => {}
+                    }
+                }
+                break;
             }
             HostService::Probe => {
                 // Identity probe: report that this is adb-rs so the client can

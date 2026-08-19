@@ -2,15 +2,22 @@
 //! appropriate client/server interaction.
 
 pub mod devices;
+pub mod emu;
 pub mod exec;
 pub mod forward;
 pub mod install;
+pub mod jdwp;
 pub mod logcat;
+pub mod ls;
 pub mod pull;
 pub mod push;
 pub mod reboot;
+pub mod reverse;
 pub mod root;
+pub mod screencap;
 pub mod shell;
+pub mod tcpip;
+pub mod wait_for_device;
 
 use anyhow::Result;
 
