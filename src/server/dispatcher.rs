@@ -280,6 +280,9 @@ async fn handle_forward(
     manager: &DeviceManager,
     spec: &str,
 ) -> Result<()> {
+    // `norebind:` forbids replacing an existing forward on the same local
+    // port; a plain forward replaces it — matching AOSP `handle_forward_request`.
+    let norebind = spec.strip_prefix("norebind:").is_some();
     let spec = spec.strip_prefix("norebind:").unwrap_or(spec);
     let (local, remote) = spec
         .split_once(';')
@@ -290,7 +293,53 @@ async fn handle_forward(
         .parse()
         .context("invalid local port")?;
 
-    let listener = TcpListener::bind(("127.0.0.1", local_port)).await?;
+    // Rebind semantics (before binding, so the old listener is released first):
+    //   * existing forward + norebind  -> FAIL
+    //   * existing forward + plain     -> abort the old listener, then rebind
+    // The mutex is never held across an await point (MutexGuard is !Send).
+    enum Rebind {
+        None,
+        Rebind(tokio::task::JoinHandle<()>),
+        Conflict,
+    }
+    let action = {
+        let mut fwd = forwards().lock().unwrap();
+        match fwd.iter().position(|e| e.local_port == local_port) {
+            Some(_) if norebind => Rebind::Conflict,
+            Some(pos) => Rebind::Rebind(fwd.remove(pos).handle),
+            None => Rebind::None,
+        }
+    };
+    match action {
+        Rebind::Conflict => {
+            stream
+                .write_all(&encode_fail(&format!(
+                    "cannot rebind: tcp:{local_port} is already forwarded"
+                )))
+                .await?;
+            return Ok(());
+        }
+        // Await the old task's exit: abort() only schedules cancellation; the
+        // listener (and its port) is released when the task's future is
+        // dropped, which JoinHandle::await guarantees.
+        Rebind::Rebind(handle) => {
+            handle.abort();
+            let _ = handle.await;
+        }
+        Rebind::None => {}
+    }
+
+    let listener = match TcpListener::bind(("127.0.0.1", local_port)).await {
+        Ok(l) => l,
+        Err(e) => {
+            stream
+                .write_all(&encode_fail(&format!(
+                    "cannot bind tcp:{local_port}: {e}"
+                )))
+                .await?;
+            return Ok(());
+        }
+    };
     let manager = manager.clone();
     let remote = remote.to_string();
     let fmt_remote = remote.clone();
@@ -310,8 +359,6 @@ async fn handle_forward(
         }
     });
 
-    // Register (replacing any previous forward on the same port).
-    forwards().lock().unwrap().retain(|e| e.local_port != local_port);
     forwards().lock().unwrap().push(ForwardEntry {
         local_port,
         remote_spec: fmt_remote.clone(),

@@ -128,6 +128,19 @@ impl DeviceManager {
         let discovered = discover_usb().await?;
         let present_serials: Vec<String> = discovered.iter().map(Self::usb_serial).collect();
 
+        // Snapshot the USB serials before reconciliation so we can tell whether
+        // the set actually changed. `changed` is only notified on a real
+        // change — otherwise `track-devices` would re-emit the (identical)
+        // list every 3s and `wait-for-*` would be woken spuriously.
+        let before: std::collections::HashSet<String> = {
+            let guard = self.inner.lock().await;
+            guard
+                .values()
+                .filter(|d| d.kind == ConnectionKind::Usb)
+                .map(|d| d.serial.clone())
+                .collect()
+        };
+
         // Drop USB devices that are no longer attached.
         {
             let mut guard = self.inner.lock().await;
@@ -212,9 +225,20 @@ impl DeviceManager {
                 info!("connected USB device");
             }
         }
-        // Wake `track-devices` / `wait-for-*` subscribers (even on a no-op
-        // refresh, so they re-check the current set rather than hang forever).
-        self.changed.notify_waiters();
+        // Wake `track-devices` / `wait-for-*` subscribers only when the managed
+        // USB set actually changed (a TCP connect/disconnect notifies on its
+        // own path).
+        let after: std::collections::HashSet<String> = {
+            let guard = self.inner.lock().await;
+            guard
+                .values()
+                .filter(|d| d.kind == ConnectionKind::Usb)
+                .map(|d| d.serial.clone())
+                .collect()
+        };
+        if before != after {
+            self.changed.notify_waiters();
+        }
         Ok(())
     }
 

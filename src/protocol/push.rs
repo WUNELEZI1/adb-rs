@@ -4,12 +4,24 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use tokio::fs::File;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::protocol::sync::{send_arg, sync_read_exact, sync_read_header, sync_write};
 
 /// Maximum chunk size for a single `DATA` packet (64 KiB).
 pub const SYNC_DATA_MAX: usize = 65536;
+
+/// Send the terminating `DONE` sync message: an 8-byte header whose *length*
+/// field carries the mtime (BE), with **no payload** — exactly what AOSP's
+/// `sync_send` does (`msg.data.id = ID_DONE; msg.data.size = htoll(mtime)`).
+/// A `sync_write(b"DONE", ...)` would be wrong here: it would put the length
+/// in the header and emit an 8-byte payload the device never reads, which
+/// desynchronises the next frame.
+async fn send_done<S: AsyncWrite + Unpin>(stream: &mut S, mtime: u32) -> Result<()> {
+    stream.write_all(b"DONE").await?;
+    stream.write_all(&mtime.to_be_bytes()).await?;
+    Ok(())
+}
 
 /// Push a local file to `remote` on the device, reporting progress in bytes.
 pub async fn push_file<S: AsyncRead + AsyncWrite + Unpin>(
@@ -47,7 +59,7 @@ pub async fn push_file<S: AsyncRead + AsyncWrite + Unpin>(
         }
         on_progress(n as u64);
     }
-    sync_write(stream, b"DONE", &mtime.to_be_bytes()).await?;
+    send_done(stream, mtime as u32).await?;
 
     // Final status from the device.
     let (id, len) = sync_read_header(stream).await?;
@@ -68,11 +80,91 @@ pub async fn push_dir<S: AsyncRead + AsyncWrite + Unpin>(
     let dir = remote.trim_end_matches('/').to_string() + "/";
     let arg = send_arg(&dir, 0o40755);
     sync_write(stream, b"SEND", arg.as_bytes()).await?;
-    sync_write(stream, b"DONE", &[0u8; 4]).await?;
+    send_done(stream, 0).await?;
     let (id, len) = sync_read_header(stream).await?;
     if &id == b"FAIL" {
         let msg = sync_read_exact(stream, len as usize).await?;
         anyhow::bail!("adb push (mkdir) failed: {}", String::from_utf8_lossy(&msg));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The push wire format must match AOSP exactly: SEND arg `<remote>,<mode>`
+    /// (decimal st_mode, comma separator), DATA chunks, then a DONE whose
+    /// length field is the mtime and which has NO payload.
+    #[tokio::test]
+    async fn push_file_wire_format_matches_aosp() {
+        let dir = std::env::temp_dir().join("adb-rs-push-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = dir.join("hello.txt");
+        std::fs::write(&local, b"hello world").unwrap();
+
+        let (mut client, mut dev) = tokio::io::duplex(1024);
+        let dev_task = tokio::spawn(async move {
+            let mut h = [0u8; 8];
+            // SEND
+            dev.read_exact(&mut h).await.unwrap();
+            assert_eq!(&h[0..4], b"SEND");
+            let len = u32::from_be_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut arg = vec![0u8; len];
+            dev.read_exact(&mut arg).await.unwrap();
+            let arg = String::from_utf8(arg).unwrap();
+            // AOSP do_send semantics: split at the LAST comma, strtoul.
+            let comma = arg.rfind(',').expect("missing , in ID_SEND");
+            assert_eq!(&arg[..comma], "/data/local/tmp/hello.txt");
+            let mode: u32 = arg[comma + 1..].parse().unwrap();
+            assert_eq!(mode, 0o100644);
+            // DATA chunk
+            dev.read_exact(&mut h).await.unwrap();
+            assert_eq!(&h[0..4], b"DATA");
+            let dlen = u32::from_be_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut data = vec![0u8; dlen];
+            dev.read_exact(&mut data).await.unwrap();
+            assert_eq!(&data, b"hello world");
+            dev.write_all(b"OKAY\0\0\0\0").await.unwrap();
+            // DONE: header-only, length field = mtime
+            dev.read_exact(&mut h).await.unwrap();
+            assert_eq!(&h[0..4], b"DONE");
+            let mtime = u32::from_be_bytes(h[4..8].try_into().unwrap());
+            assert!(mtime > 0);
+            dev.write_all(b"OKAY\0\0\0\0").await.unwrap();
+        });
+
+        let mut total = 0u64;
+        push_file(&mut client, &local, "/data/local/tmp/hello.txt", |n| total += n)
+            .await
+            .unwrap();
+        assert_eq!(total, 11);
+        dev_task.await.unwrap();
+        let _ = std::fs::remove_file(&local);
+    }
+
+    #[tokio::test]
+    async fn push_dir_wire_format_matches_aosp() {
+        let (mut client, mut dev) = tokio::io::duplex(1024);
+        let dev_task = tokio::spawn(async move {
+            let mut h = [0u8; 8];
+            // SEND "<dir>/",16877
+            dev.read_exact(&mut h).await.unwrap();
+            assert_eq!(&h[0..4], b"SEND");
+            let len = u32::from_be_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut arg = vec![0u8; len];
+            dev.read_exact(&mut arg).await.unwrap();
+            let arg = String::from_utf8(arg).unwrap();
+            let comma = arg.rfind(',').unwrap();
+            assert_eq!(&arg[..comma], "/data/local/tmp/newdir/");
+            assert_eq!(arg[comma + 1..].parse::<u32>().unwrap(), 0o40755);
+            // DONE (length 0)
+            dev.read_exact(&mut h).await.unwrap();
+            assert_eq!(&h[0..4], b"DONE");
+            assert_eq!(u32::from_be_bytes(h[4..8].try_into().unwrap()), 0);
+            dev.write_all(b"OKAY\0\0\0\0").await.unwrap();
+        });
+        push_dir(&mut client, "/data/local/tmp/newdir").await.unwrap();
+        dev_task.await.unwrap();
+    }
 }
