@@ -360,30 +360,33 @@ impl Actor {
         // ADB identity string format is "<systemtype>:<serialno>:<banner>"
         // (protocol.txt). We are the host side, so systemtype = "host" with an
         // empty serial number.
-        let banner = format!("host::{}", host_tag());
+        let banner_bytes = format!("host::{}", host_tag()).into_bytes();
         self.send_raw(&AdbMessage::new(
             A_CNXN,
             ADB_VERSION,
             self.max_data,
-            banner.into_bytes(),
+            banner_bytes.clone(),
         ))
         .await?;
 
+        // adbd can drop the very first CNXN while it is still spinning up (the
+        // device first appears as `offline`); adb itself answers this by
+        // re-sending CNXN, so we mirror that instead of giving up at 15s.
+        let start = std::time::Instant::now();
+        let mut got_any = false;
         loop {
-            // Bound the handshake with an inactivity timeout. Without this, a
-            // device that never replies (USB debugging off, bad link, transient
-            // drop) would leave the actor blocked on `raw_rx.recv()` forever,
-            // holding the USB handle. Timing out lets the actor drop, release
-            // the handle, and allow a clean re-probe.
-            //
-            // Once we have presented our public key (first-time pairing), the
-            // device waits for the user to approve USB debugging **on screen**;
-            // give that ample time instead of the short inactivity bound.
-            let timeout_secs = if self.awaiting_confirm { 300 } else { 15 };
-            let recv = tokio::time::timeout(
-                std::time::Duration::from_secs(timeout_secs),
-                self.raw_rx.recv(),
-            );
+            // Timeout policy:
+            //  * awaiting on-screen approval -> 300s (user may be slow to tap).
+            //  * before we've received *any* reply -> 5s, then re-send CNXN.
+            //  * after the first reply -> 15s inactivity bound.
+            let timeout = if self.awaiting_confirm {
+                std::time::Duration::from_secs(300)
+            } else if !got_any {
+                std::time::Duration::from_secs(5)
+            } else {
+                std::time::Duration::from_secs(15)
+            };
+            let recv = tokio::time::timeout(timeout, self.raw_rx.recv());
             let bytes = match recv.await {
                 Ok(Some(b)) => b,
                 Ok(None) => return Err(anyhow::anyhow!("device link closed during handshake")),
@@ -391,10 +394,28 @@ impl Actor {
                     "device handshake timed out while waiting for on-device approval \
                      (300s) — did you tap \"Allow\" in the USB debugging dialog?"
                 )),
+                Err(_) if !got_any => {
+                    if start.elapsed() > std::time::Duration::from_secs(60) {
+                        return Err(anyhow::anyhow!(
+                            "device handshake timed out (no reply within 60s — is USB debugging \
+                             enabled and the device authorized?)"
+                        ));
+                    }
+                    debug!("handshake: no reply to CNXN within 5s; resending");
+                    self.send_raw(&AdbMessage::new(
+                        A_CNXN,
+                        ADB_VERSION,
+                        self.max_data,
+                        banner_bytes.clone(),
+                    ))
+                    .await?;
+                    continue;
+                }
                 Err(_) => return Err(anyhow::anyhow!(
-                    "device handshake timed out (no reply within 15s — is USB debugging enabled?)"
+                    "device handshake timed out (no activity within 15s — is USB debugging enabled?)"
                 )),
             };
+            got_any = true;
             self.inbuf.extend_from_slice(&bytes);
             debug!(
                 "handshake recv {} bytes (inbuf len {}): {}",

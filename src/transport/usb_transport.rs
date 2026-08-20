@@ -210,14 +210,14 @@ mod imp {
 
     /// Bulk-IN reader thread: pumps device → actor byte stream.
     fn reader_loop(shared: Arc<RusbHandle>, bulk_in: u8, dev_tx: mpsc::Sender<Vec<u8>>) {
-        // Consecutive stalls before we clear the halt. A freshly-opened ADB
-        // interface frequently stalls its bulk-IN pipe right after the first
-        // writes (the device is still preparing its AUTH/CNXN response);
-        // re-submitting alone is enough and harmless. Issuing
-        // CLEAR_FEATURE(ENDPOINT_HALT) on a MediaTek device mid-initialization
-        // can reset it off the bus ("device gone"), so we only clear after
-        // sustained stalls.
-        let mut stall_count = 0u32;
+        // In ADB-over-USB the device stalls its bulk-IN endpoint to signal "I
+        // have no data for you right now" — this is normal protocol behaviour,
+        // not an error. Once stalled, the endpoint stays *halted* on the host
+        // controller until the host issues CLEAR_FEATURE(ENDPOINT_HALT); until
+        // then every IN request keeps returning STALL and the device can never
+        // deliver its response. So on a stall we clear the halt and re-submit.
+        // This mirrors what adb's own libusb host transport does, and is what
+        // lets us receive the device's first AUTH/CNXN message.
         let mut buf = vec![0u8; ADB_MAX_DATA_USB as usize];
         loop {
             match shared
@@ -225,7 +225,6 @@ mod imp {
                 .read_bulk(bulk_in, &mut buf, Duration::from_millis(1000))
             {
                 Ok(n) => {
-                    stall_count = 0;
                     if n == 0 {
                         // Zero-length / idle: briefly nap to avoid a busy-spin.
                         std::thread::sleep(Duration::from_millis(1));
@@ -247,16 +246,9 @@ mod imp {
                     break;
                 }
                 Err(rusb::Error::Pipe) => {
-                    // Stall: keep re-submitting; only clear the halt after the
-                    // stall persists, to avoid resetting the device.
-                    stall_count += 1;
-                    if stall_count > 50 {
-                        debug!("usb bulk-in: sustained stall; clearing halt");
-                        let _ = shared.handle.clear_halt(bulk_in);
-                        stall_count = 0;
-                    } else {
-                        debug!("usb bulk-in: pipe error (stall #{stall_count}); resubmitting");
-                    }
+                    // Stall: clear the halt and resubmit (see note above).
+                    debug!("usb bulk-in: stalled; clearing halt and resubmitting");
+                    let _ = shared.handle.clear_halt(bulk_in);
                     std::thread::sleep(Duration::from_millis(1));
                     continue;
                 }
