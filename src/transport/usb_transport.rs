@@ -14,8 +14,8 @@
 mod imp {
     use anyhow::{Context as _, Result};
     use rusb::{
-        constants::LIBUSB_CLASS_VENDOR_SPEC, Context, Device, DeviceDescriptor, DeviceHandle,
-        Direction, TransferType, UsbContext,
+        Context, Device, DeviceDescriptor, DeviceHandle, Direction, TransferType, UsbContext,
+        constants::LIBUSB_CLASS_VENDOR_SPEC,
     };
     use std::sync::Arc;
     use std::time::Duration;
@@ -23,7 +23,7 @@ mod imp {
     use tracing::{debug, warn};
 
     use crate::auth::AuthKey;
-    use crate::transport::{spawn_connection, DeviceConnection, ADB_MAX_DATA_USB};
+    use crate::transport::{ADB_MAX_DATA_USB, DeviceConnection, spawn_connection};
 
     /// ADB interface signature: vendor-specific class, ADB subclass, ADB protocol.
     const ADB_SUBCLASS: u8 = 0x42;
@@ -297,7 +297,8 @@ mod imp {
         let len = data.len();
         while offset < len {
             let end = (offset + mps).min(len);
-            let written = handle.write_bulk(addr, &data[offset..end], Duration::from_millis(5000))?;
+            let written =
+                handle.write_bulk(addr, &data[offset..end], Duration::from_millis(5000))?;
             offset += written;
         }
         if len > 0 && len % mps == 0 {
@@ -322,7 +323,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{connect_usb, enumerate_usb, UsbDevice};
+pub use imp::{UsbDevice, connect_usb, enumerate_usb};
 
 /// Non-Windows stub (this project targets Windows; kept so the crate still
 /// compiles elsewhere).
@@ -357,4 +358,4 @@ mod imp {
 }
 
 #[cfg(not(windows))]
-pub use imp::{connect_usb, enumerate_usb, UsbDevice};
+pub use imp::{UsbDevice, connect_usb, enumerate_usb};

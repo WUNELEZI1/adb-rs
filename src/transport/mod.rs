@@ -13,7 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tracing::{debug, info, warn};
 
 use crate::auth::AuthKey;
@@ -56,7 +56,12 @@ pub struct AdbMessage {
 
 impl AdbMessage {
     pub fn new(command: u32, arg0: u32, arg1: u32, data: Vec<u8>) -> Self {
-        Self { command, arg0, arg1, data }
+        Self {
+            command,
+            arg0,
+            arg1,
+            data,
+        }
     }
 
     /// Serialize a message with its 24-byte little-endian header.
@@ -139,7 +144,15 @@ pub fn decode_message(buf: &[u8]) -> DecodeOutcome {
     if crc_stored != crate::utils::adb_crc32(&data) {
         return DecodeOutcome::Invalid;
     }
-    DecodeOutcome::Ok(AdbMessage { command, arg0, arg1, data }, total)
+    DecodeOutcome::Ok(
+        AdbMessage {
+            command,
+            arg0,
+            arg1,
+            data,
+        },
+        total,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -191,7 +204,10 @@ impl DeviceConnection {
             })
             .await
             .context("device actor is down")?;
-        reply_rx.await.context("device actor is down")?.context("open stream")
+        reply_rx
+            .await
+            .context("device actor is down")?
+            .context("open stream")
     }
 
     /// Request the actor to shut down.
@@ -228,7 +244,12 @@ impl StreamHandle {
     }
 
     pub async fn close(&self) {
-        let _ = self.cmd_tx.send(ActorCmd::CloseStream { local_id: self.local_id }).await;
+        let _ = self
+            .cmd_tx
+            .send(ActorCmd::CloseStream {
+                local_id: self.local_id,
+            })
+            .await;
     }
 
     /// Split into a clonable writer and an owned reader (for concurrent proxying).
@@ -253,7 +274,9 @@ impl StreamHandle {
 
 impl Drop for StreamHandle {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.try_send(ActorCmd::CloseStream { local_id: self.local_id });
+        let _ = self.cmd_tx.try_send(ActorCmd::CloseStream {
+            local_id: self.local_id,
+        });
     }
 }
 
@@ -275,7 +298,12 @@ impl StreamWriter {
     }
 
     pub async fn close(&self) {
-        let _ = self.cmd_tx.send(ActorCmd::CloseStream { local_id: self.local_id }).await;
+        let _ = self
+            .cmd_tx
+            .send(ActorCmd::CloseStream {
+                local_id: self.local_id,
+            })
+            .await;
     }
 }
 
@@ -390,10 +418,12 @@ impl Actor {
             let bytes = match recv.await {
                 Ok(Some(b)) => b,
                 Ok(None) => return Err(anyhow::anyhow!("device link closed during handshake")),
-                Err(_) if self.awaiting_confirm => return Err(anyhow::anyhow!(
-                    "device handshake timed out while waiting for on-device approval \
+                Err(_) if self.awaiting_confirm => {
+                    return Err(anyhow::anyhow!(
+                        "device handshake timed out while waiting for on-device approval \
                      (300s) — did you tap \"Allow\" in the USB debugging dialog?"
-                )),
+                    ));
+                }
                 Err(_) if !got_any => {
                     if start.elapsed() > std::time::Duration::from_secs(60) {
                         return Err(anyhow::anyhow!(
@@ -411,9 +441,11 @@ impl Actor {
                     .await?;
                     continue;
                 }
-                Err(_) => return Err(anyhow::anyhow!(
-                    "device handshake timed out (no activity within 15s — is USB debugging enabled?)"
-                )),
+                Err(_) => {
+                    return Err(anyhow::anyhow!(
+                        "device handshake timed out (no activity within 15s — is USB debugging enabled?)"
+                    ));
+                }
             };
             got_any = true;
             self.inbuf.extend_from_slice(&bytes);
@@ -429,72 +461,78 @@ impl Actor {
                         self.inbuf.drain(..consumed);
                         debug!(
                             "handshake decoded cmd={:#x} arg0={} arg1={} len={} data={}",
-                            msg.command, msg.arg0, msg.arg1, msg.data.len(),
+                            msg.command,
+                            msg.arg0,
+                            msg.arg1,
+                            msg.data.len(),
                             hex_dump(&msg.data)
                         );
-                match msg.command {
-                    A_CNXN => {
-                        // A device CNXN always means "ready & authorized" — it
-                        // is the final message of the handshake (sent after a
-                        // successful AUTH, or immediately when auth is disabled
-                        // on the device). Return on the first one we see.
-                        // `arg1` carries the device's max payload size; adopt it
-                        // (capped against our own) as the outbound WRTE limit.
-                        if msg.arg1 > 0 {
-                            self.peer_max_data = msg.arg1;
+                        match msg.command {
+                            A_CNXN => {
+                                // A device CNXN always means "ready & authorized" — it
+                                // is the final message of the handshake (sent after a
+                                // successful AUTH, or immediately when auth is disabled
+                                // on the device). Return on the first one we see.
+                                // `arg1` carries the device's max payload size; adopt it
+                                // (capped against our own) as the outbound WRTE limit.
+                                if msg.arg1 > 0 {
+                                    self.peer_max_data = msg.arg1;
+                                }
+                                debug!(
+                                    "recv device CNXN — handshake complete (peer maxdata {})",
+                                    self.peer_max_data
+                                );
+                                return Ok(());
+                            }
+                            A_AUTH => match msg.arg0 {
+                                ADB_AUTH_TOKEN => {
+                                    // Sign the token *alone* (AOSP adbd verifies only
+                                    // the token). The device re-issues a TOKEN after the
+                                    // user authorizes an unknown key, so we MUST re-sign
+                                    // on every TOKEN (no sticky "already signed" flag) —
+                                    // otherwise the re-challenge would be answered with a
+                                    // public key and first-time pairing would deadlock.
+                                    let sig = self.auth.sign_token(&msg.data)?;
+                                    self.send_raw(&AdbMessage::new(
+                                        A_AUTH,
+                                        ADB_AUTH_SIGNATURE,
+                                        0,
+                                        sig,
+                                    ))
+                                    .await?;
+                                    debug!("sent AUTH signature for device token");
+                                }
+                                ADB_AUTH_RSAPUBLICKEY => {
+                                    // Device explicitly requests our public key
+                                    // (unknown key): present it and wait for approval.
+                                    let payload = self.auth.public_key_string.as_bytes().to_vec();
+                                    self.send_raw(&AdbMessage::new(
+                                        A_AUTH,
+                                        ADB_AUTH_RSAPUBLICKEY,
+                                        0,
+                                        payload,
+                                    ))
+                                    .await?;
+                                    self.awaiting_confirm = true;
+                                    info!(
+                                        "device requested public key — approve USB debugging on the device"
+                                    );
+                                }
+                                _ => debug!("recv AUTH subcommand {}", msg.arg0),
+                            },
+                            other => {
+                                debug!("recv unexpected command during handshake: {:#x}", other)
+                            }
                         }
-                        debug!(
-                            "recv device CNXN — handshake complete (peer maxdata {})",
-                            self.peer_max_data
-                        );
-                        return Ok(());
                     }
-                    A_AUTH => match msg.arg0 {
-                        ADB_AUTH_TOKEN => {
-                            // Sign the token *alone* (AOSP adbd verifies only
-                            // the token). The device re-issues a TOKEN after the
-                            // user authorizes an unknown key, so we MUST re-sign
-                            // on every TOKEN (no sticky "already signed" flag) —
-                            // otherwise the re-challenge would be answered with a
-                            // public key and first-time pairing would deadlock.
-                            let sig = self.auth.sign_token(&msg.data)?;
-                            self.send_raw(&AdbMessage::new(
-                                A_AUTH,
-                                ADB_AUTH_SIGNATURE,
-                                0,
-                                sig,
-                            ))
-                            .await?;
-                            debug!("sent AUTH signature for device token");
-                        }
-                        ADB_AUTH_RSAPUBLICKEY => {
-                            // Device explicitly requests our public key
-                            // (unknown key): present it and wait for approval.
-                            let payload =
-                                self.auth.public_key_string.as_bytes().to_vec();
-                            self.send_raw(&AdbMessage::new(
-                                A_AUTH,
-                                ADB_AUTH_RSAPUBLICKEY,
-                                0,
-                                payload,
-                            ))
-                            .await?;
-                            self.awaiting_confirm = true;
-                            info!("device requested public key — approve USB debugging on the device");
-                        }
-                        _ => debug!("recv AUTH subcommand {}", msg.arg0),
-                    },
-                    other => debug!("recv unexpected command during handshake: {:#x}", other),
+                    DecodeOutcome::Incomplete => break,
+                    DecodeOutcome::Invalid => {
+                        return Err(anyhow::anyhow!(
+                            "handshake: corrupt frame (bad magic/crc) — tearing down"
+                        ));
+                    }
                 }
             }
-            DecodeOutcome::Incomplete => break,
-            DecodeOutcome::Invalid => {
-                return Err(anyhow::anyhow!(
-                    "handshake: corrupt frame (bad magic/crc) — tearing down"
-                ))
-            }
-        }
-    }
         }
     }
 
@@ -599,7 +637,10 @@ impl Actor {
             A_WRTE => {
                 let local = msg.arg1;
                 let remote = msg.arg0;
-                debug!("device A_WRTE local={local} remote={remote} len={}", msg.data.len());
+                debug!(
+                    "device A_WRTE local={local} remote={remote} len={}",
+                    msg.data.len()
+                );
                 if let Some(st) = self.streams.get_mut(&local) {
                     st.remote_id = remote;
                     let _ = st.in_tx.send(Some(msg.data)).await;
@@ -852,10 +893,7 @@ mod tests {
 
             // Device handshake: answer our CNXN with its own.
             raw_tx
-                .send(
-                    AdbMessage::new(A_CNXN, ADB_VERSION, 4096, b"device::test".to_vec())
-                        .encode(),
-                )
+                .send(AdbMessage::new(A_CNXN, ADB_VERSION, 4096, b"device::test".to_vec()).encode())
                 .await
                 .unwrap();
 
@@ -919,7 +957,10 @@ mod tests {
 
     #[test]
     fn decode_incomplete_when_short() {
-        assert!(matches!(decode_message(&[0u8; 10]), DecodeOutcome::Incomplete));
+        assert!(matches!(
+            decode_message(&[0u8; 10]),
+            DecodeOutcome::Incomplete
+        ));
     }
 
     #[test]
