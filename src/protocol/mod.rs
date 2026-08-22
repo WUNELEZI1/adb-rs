@@ -5,4 +5,5 @@ pub mod host;
 pub mod pull;
 pub mod push;
 pub mod shell;
+pub mod shell_v2;
 pub mod sync;
