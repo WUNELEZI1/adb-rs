@@ -564,7 +564,11 @@ impl Actor {
                             self.streams.insert(local_id, StreamState {
                                 in_tx,
                                 remote_id: 0,
-                                credit: self.max_data,
+                                // Outbound window: the device can accept up to
+                                // its own maxdata, so grant based on the
+                                // negotiated effective cap (min of ours/peer),
+                                // not our local max_data alone.
+                                credit: self.effective_max_data(),
                                 pending: VecDeque::new(),
                             });
                             let handle = StreamHandle {
@@ -628,9 +632,12 @@ impl Actor {
                 let local = msg.arg1;
                 let remote = msg.arg0;
                 debug!("device A_OKAY local={local} remote={remote}");
+                let cap = self.effective_max_data();
                 if let Some(st) = self.streams.get_mut(&local) {
                     st.remote_id = remote;
-                    st.credit = st.credit.saturating_add(self.max_data);
+                    // Grant outbound window in units of the negotiated cap
+                    // (peer's maxdata governs how much we may send to it).
+                    st.credit = st.credit.saturating_add(cap);
                 }
                 self.flush_stream(local).await;
             }
@@ -652,8 +659,11 @@ impl Actor {
                 let local = msg.arg1;
                 let remote = msg.arg0;
                 self.close_stream(local, false);
-                let okay = AdbMessage::new(A_OKAY, local, remote, Vec::new());
-                let _ = self.raw_tx.send(okay.encode()).await;
+                // Acknowledge the close with a CLSE (not OKAY): ADB closes a
+                // stream bidirectionally, and replying OKAY leaves the device
+                // side half-open, leaking its stream slots across commands.
+                let clse = AdbMessage::new(A_CLSE, local, remote, Vec::new());
+                let _ = self.raw_tx.send(clse.encode()).await;
             }
             A_OPEN => {
                 // Device-initiated (reverse) stream. The payload is the
@@ -680,7 +690,7 @@ impl Actor {
                     StreamState {
                         in_tx,
                         remote_id,
-                        credit: self.max_data,
+                        credit: self.effective_max_data(),
                         pending: VecDeque::new(),
                     },
                 );
