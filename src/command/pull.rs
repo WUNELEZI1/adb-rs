@@ -7,7 +7,7 @@ use anyhow::Result;
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
 use crate::protocol::pull::pull_file;
-use crate::protocol::sync::{sync_list, sync_quit, sync_stat, FileStat};
+use crate::protocol::sync::{FileStat, sync_list, sync_quit, sync_stat};
 
 pub async fn run(
     client: &mut AdbClient,
@@ -43,7 +43,14 @@ async fn pull_recursive<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
             let child_remote = format!("{}/{}", remote.trim_end_matches('/'), entry.name);
             let child_local = local.join(&entry.name);
             let child_stat = sync_stat(stream, &child_remote).await?;
-            Box::pin(pull_recursive(stream, &child_remote, &child_local, child_stat, total)).await?;
+            Box::pin(pull_recursive(
+                stream,
+                &child_remote,
+                &child_local,
+                child_stat,
+                total,
+            ))
+            .await?;
         }
     } else {
         if let Some(parent) = local.parent() {

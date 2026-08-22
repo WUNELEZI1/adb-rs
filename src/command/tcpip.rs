@@ -16,13 +16,10 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, port: u16) -> Res
     client.open_device_service(&format!("tcpip:{port}")).await?;
     let mut stream = client.into_stream();
     let mut buf = [0u8; 4096];
-    let n = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        stream.read(&mut buf),
-    )
-    .await
-    .unwrap_or(Ok(0))
-    .unwrap_or(0);
+    let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf))
+        .await
+        .unwrap_or(Ok(0))
+        .unwrap_or(0);
     print!("{}", String::from_utf8_lossy(&buf[..n]));
     let _ = std::io::stdout().flush();
     Ok(())

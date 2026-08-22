@@ -199,14 +199,19 @@ async fn main() -> Result<()> {
                 if !devices.is_empty() {
                     break;
                 }
-                tracing::warn!("enumerate returned 0 ADB nodes (attempt {attempt}); retrying in 300ms");
+                tracing::warn!(
+                    "enumerate returned 0 ADB nodes (attempt {attempt}); retrying in 300ms"
+                );
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             }
             if devices.is_empty() {
                 tracing::error!("no ADB USB devices found after retries");
                 return Ok(());
             }
-            tracing::info!("found {} ADB USB device(s); trying each until one handshakes", devices.len());
+            tracing::info!(
+                "found {} ADB USB device(s); trying each until one handshakes",
+                devices.len()
+            );
             let mut connected = None;
             for dev in &devices {
                 tracing::info!(
@@ -221,14 +226,21 @@ async fn main() -> Result<()> {
                         // interface (one that opens but never speaks ADB) doesn't
                         // block forever; 20s also leaves room for the first-time
                         // on-device approval dialog.
-                        match tokio::time::timeout(std::time::Duration::from_secs(20), conn.wait_ready()).await {
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(20),
+                            conn.wait_ready(),
+                        )
+                        .await
+                        {
                             Ok(()) => {
                                 tracing::info!("handshake complete on serial={serial}");
                                 connected = Some((conn, serial));
                                 break;
                             }
                             Err(_) => {
-                                tracing::warn!("handshake did not complete on this interface; trying next");
+                                tracing::warn!(
+                                    "handshake did not complete on this interface; trying next"
+                                );
                                 drop(conn);
                             }
                         }
@@ -248,7 +260,9 @@ async fn main() -> Result<()> {
                 Ok(mut stream) => {
                     let mut buf = Vec::new();
                     loop {
-                        match tokio::time::timeout(std::time::Duration::from_secs(5), stream.read()).await {
+                        match tokio::time::timeout(std::time::Duration::from_secs(5), stream.read())
+                            .await
+                        {
                             Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
                             Ok(None) => break,
                             Err(_) => {
@@ -257,7 +271,10 @@ async fn main() -> Result<()> {
                             }
                         }
                     }
-                    tracing::info!("shell output: {:?}", String::from_utf8_lossy(&buf).trim_end());
+                    tracing::info!(
+                        "shell output: {:?}",
+                        String::from_utf8_lossy(&buf).trim_end()
+                    );
                 }
                 Err(e) => tracing::error!("open_stream failed: {e:#}"),
             }
@@ -268,7 +285,9 @@ async fn main() -> Result<()> {
             match other {
                 Commands::Devices => command::devices::run(&mut client).await?,
                 Commands::Connect { target } => {
-                    let data = client.host_command(&format!("host:connect:{target}")).await?;
+                    let data = client
+                        .host_command(&format!("host:connect:{target}"))
+                        .await?;
                     print!("{}", String::from_utf8_lossy(&data));
                 }
                 Commands::Disconnect { target } => {
@@ -276,7 +295,12 @@ async fn main() -> Result<()> {
                     let data = client.host_command(&format!("host:disconnect:{t}")).await?;
                     print!("{}", String::from_utf8_lossy(&data));
                 }
-                Commands::Shell { command, term, cols, rows } => {
+                Commands::Shell {
+                    command,
+                    term,
+                    cols,
+                    rows,
+                } => {
                     command::shell::run(
                         &mut client,
                         cli.serial.as_deref(),
@@ -303,7 +327,11 @@ async fn main() -> Result<()> {
                 Commands::Logcat => {
                     command::logcat::run(&mut client, cli.serial.as_deref()).await?
                 }
-                Commands::Ls { long, recursive, remote } => {
+                Commands::Ls {
+                    long,
+                    recursive,
+                    remote,
+                } => {
                     let opts = command::ls::LsOpts { long, recursive };
                     command::ls::run(&mut client, cli.serial.as_deref(), &remote, opts).await?
                 }
@@ -324,13 +352,17 @@ async fn main() -> Result<()> {
                         .await?
                 }
                 Commands::Emu { command } => command::emu::run(&command).await?,
-                Commands::Jdwp => {
-                    command::jdwp::run(&mut client, cli.serial.as_deref()).await?
-                }
+                Commands::Jdwp => command::jdwp::run(&mut client, cli.serial.as_deref()).await?,
                 Commands::Tcpip { port } => {
                     command::tcpip::run(&mut client, cli.serial.as_deref(), port).await?
                 }
-                Commands::Reverse { list, remove, remove_all, no_rebind, specs } => {
+                Commands::Reverse {
+                    list,
+                    remove,
+                    remove_all,
+                    no_rebind,
+                    specs,
+                } => {
                     use command::reverse::ReverseArgs;
                     let args = if list {
                         ReverseArgs::List
@@ -352,7 +384,13 @@ async fn main() -> Result<()> {
                     };
                     command::reverse::run(&mut client, cli.serial.as_deref(), &args).await?
                 }
-                Commands::Forward { list, remove, remove_all, no_rebind, specs } => {
+                Commands::Forward {
+                    list,
+                    remove,
+                    remove_all,
+                    no_rebind,
+                    specs,
+                } => {
                     use command::forward::ForwardArgs;
                     let args = if list {
                         ForwardArgs::List

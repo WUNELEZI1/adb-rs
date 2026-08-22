@@ -92,7 +92,7 @@ pub fn adb_crc32(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::{AdbMessage, A_CNXN, ADB_VERSION, ADB_MAX_DATA_USB};
+    use crate::transport::{A_CNXN, ADB_MAX_DATA_USB, ADB_VERSION, AdbMessage};
 
     #[test]
     fn crc32_matches_standard_ieee() {

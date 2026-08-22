@@ -7,8 +7,8 @@ use anyhow::{Context, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::server::packet::{encode_local, read_local_message};
 use crate::server::ADB_SERVER_PORT;
+use crate::server::packet::{encode_local, read_local_message};
 
 /// A connection to the local ADB server.
 pub struct AdbClient {
@@ -55,7 +55,9 @@ impl AdbClient {
                 })?
             }
         };
-        let mut client = Self { stream: Some(stream) };
+        let mut client = Self {
+            stream: Some(stream),
+        };
         // Verify the daemon on 5037 is *our* server, not a foreign `adb.exe`.
         // Our client and Google's adb speak subtly different streams; talking to
         // the wrong daemon produces confusing "early eof" errors and misattributed

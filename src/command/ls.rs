@@ -42,10 +42,7 @@ async fn list_recursive<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
         if opts.long {
             println!(
                 "{:o}\t{:>12}\t{:>12}\t{}",
-                entry.mode,
-                entry.size,
-                entry.mtime,
-                entry.name
+                entry.mode, entry.size, entry.mtime, entry.name
             );
         } else {
             let _ = depth;

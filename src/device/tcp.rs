@@ -8,11 +8,13 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
 use crate::auth::AuthKey;
-use crate::transport::{spawn_connection, DeviceConnection, ADB_MAX_DATA_TCP};
+use crate::transport::{ADB_MAX_DATA_TCP, DeviceConnection, spawn_connection};
 
 /// Connect to a remote `adbd` over TCP and return a multiplexed connection.
 pub async fn connect_tcp(addr: SocketAddr, auth: Arc<AuthKey>) -> Result<DeviceConnection> {
-    let stream = TcpStream::connect(addr).await.context("connect to TCP device")?;
+    let stream = TcpStream::connect(addr)
+        .await
+        .context("connect to TCP device")?;
     stream.set_nodelay(true).ok();
 
     let (mut read_half, mut write_half) = stream.into_split();

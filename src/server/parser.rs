@@ -29,7 +29,10 @@ pub enum HostService {
     TransportLocal,
     /// `host-serial:<serial>:<service>` — select a device and open a device
     /// service in a single round-trip.
-    SerialService { serial: String, service: String },
+    SerialService {
+        serial: String,
+        service: String,
+    },
     /// `host:wait-for-any` / `host:wait-for-usb` / `host:wait-for-local`.
     WaitFor(WaitForKind),
     /// `host:forward:<spec>` (spec may carry a `norebind:` prefix).
@@ -108,7 +111,10 @@ pub fn parse_host(service: &str) -> Option<HostService> {
                     }
                 })();
                 match parsed {
-                    Some((serial, svc)) => HostService::SerialService { serial, service: svc },
+                    Some((serial, svc)) => HostService::SerialService {
+                        serial,
+                        service: svc,
+                    },
                     None => return None,
                 }
             } else {

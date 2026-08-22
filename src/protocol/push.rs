@@ -30,7 +30,9 @@ pub async fn push_file<S: AsyncRead + AsyncWrite + Unpin>(
     remote: &str,
     mut on_progress: impl FnMut(u64),
 ) -> Result<()> {
-    let meta = tokio::fs::metadata(local).await.context("stat local file")?;
+    let meta = tokio::fs::metadata(local)
+        .await
+        .context("stat local file")?;
     let mtime = meta
         .modified()
         .ok()
@@ -135,9 +137,11 @@ mod tests {
         });
 
         let mut total = 0u64;
-        push_file(&mut client, &local, "/data/local/tmp/hello.txt", |n| total += n)
-            .await
-            .unwrap();
+        push_file(&mut client, &local, "/data/local/tmp/hello.txt", |n| {
+            total += n
+        })
+        .await
+        .unwrap();
         assert_eq!(total, 11);
         dev_task.await.unwrap();
         let _ = std::fs::remove_file(&local);
@@ -164,7 +168,9 @@ mod tests {
             assert_eq!(u32::from_be_bytes(h[4..8].try_into().unwrap()), 0);
             dev.write_all(b"OKAY\0\0\0\0").await.unwrap();
         });
-        push_dir(&mut client, "/data/local/tmp/newdir").await.unwrap();
+        push_dir(&mut client, "/data/local/tmp/newdir")
+            .await
+            .unwrap();
         dev_task.await.unwrap();
     }
 }

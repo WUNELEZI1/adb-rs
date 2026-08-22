@@ -4,8 +4,8 @@ use std::net::SocketAddr;
 
 use anyhow::Result;
 
-use crate::device::state::ConnectionKind;
 use crate::device::DeviceManager;
+use crate::device::state::ConnectionKind;
 
 /// Render the `host:devices` listing. Matches adb's wire format: the fixed
 /// `"List of devices attached\n"` header is always emitted (even with zero
@@ -55,4 +55,3 @@ pub fn parse_target_addr(target: &str) -> Result<SocketAddr> {
 pub fn features() -> &'static str {
     "fixed_push_mkdir,symlink_timestamp,stat_v2,ls_v2,push_sync,apex,abb"
 }
-

@@ -4,8 +4,8 @@ use anyhow::Result;
 use std::sync::Arc;
 
 use crate::auth::AuthKey;
-use crate::transport::usb_transport::{connect_usb, enumerate_usb, UsbDevice};
 use crate::transport::DeviceConnection;
+use crate::transport::usb_transport::{UsbDevice, connect_usb, enumerate_usb};
 
 /// Enumerate attached ADB USB devices.
 pub async fn discover_usb() -> Result<Vec<UsbDevice>> {

@@ -20,11 +20,7 @@ pub enum WaitKind {
     Local,
 }
 
-pub async fn run(
-    client: &mut AdbClient,
-    kind: WaitKind,
-    timeout: Option<Duration>,
-) -> Result<()> {
+pub async fn run(client: &mut AdbClient, kind: WaitKind, timeout: Option<Duration>) -> Result<()> {
     let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
     loop {
         if let Some(d) = deadline {

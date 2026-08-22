@@ -10,11 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
 
-pub async fn run(
-    client: &mut AdbClient,
-    serial: Option<&str>,
-    out: Option<&str>,
-) -> Result<()> {
+pub async fn run(client: &mut AdbClient, serial: Option<&str>, out: Option<&str>) -> Result<()> {
     let serial = resolve_serial(client, serial).await?;
     client.transport(&serial).await?;
     client.open_device_service("exec:screencap -p").await?;

@@ -6,11 +6,7 @@ use tokio::io::AsyncReadExt;
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
 
-pub async fn run(
-    client: &mut AdbClient,
-    serial: Option<&str>,
-    mode: Option<&str>,
-) -> Result<()> {
+pub async fn run(client: &mut AdbClient, serial: Option<&str>, mode: Option<&str>) -> Result<()> {
     let serial = resolve_serial(client, serial).await?;
     let arg = match mode {
         Some("bootloader") => "bootloader",

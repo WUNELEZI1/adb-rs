@@ -7,7 +7,7 @@
 //! The functions are generic over any `AsyncRead + AsyncWrite` so they can be
 //! unit-tested against an in-memory pipe rather than a real device socket.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Write a sync header + payload.
@@ -160,7 +160,12 @@ pub(crate) fn parse_dent(body: &[u8]) -> Result<DirEntry> {
     } else {
         String::from_utf8_lossy(&body[16..]).into_owned()
     };
-    Ok(DirEntry { name, mode, size, mtime })
+    Ok(DirEntry {
+        name,
+        mode,
+        size,
+        mtime,
+    })
 }
 
 /// Build a `sync:` SEND argument for a file or directory: `<remote>,<mode>`.
@@ -242,4 +247,3 @@ mod tests {
         dev_task.await.unwrap();
     }
 }
-

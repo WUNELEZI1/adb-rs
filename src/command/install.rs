@@ -29,7 +29,12 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, apk: &str) -> Res
     let mut client2 = AdbClient::connect(false).await?;
     client2.transport(&serial).await?;
     client2
-        .open_device_service(&shell_service(&format!("pm install -r {remote}"), None, None, None))
+        .open_device_service(&shell_service(
+            &format!("pm install -r {remote}"),
+            None,
+            None,
+            None,
+        ))
         .await?;
     let stream2 = client2.into_stream();
     let (mut cr, _cw) = stream2.into_split();

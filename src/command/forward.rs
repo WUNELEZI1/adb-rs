@@ -16,7 +16,11 @@ pub enum ForwardArgs {
     List,
     Remove(String),
     RemoveAll,
-    Forward { local: String, remote: String, no_rebind: bool },
+    Forward {
+        local: String,
+        remote: String,
+        no_rebind: bool,
+    },
 }
 
 pub async fn run(client: &mut AdbClient, args: &ForwardArgs) -> Result<()> {
@@ -24,7 +28,11 @@ pub async fn run(client: &mut AdbClient, args: &ForwardArgs) -> Result<()> {
         ForwardArgs::List => "host:list-forward".to_string(),
         ForwardArgs::Remove(local) => format!("host:forward:remove:{local}"),
         ForwardArgs::RemoveAll => "host:forward:remove-all".to_string(),
-        ForwardArgs::Forward { local, remote, no_rebind } => {
+        ForwardArgs::Forward {
+            local,
+            remote,
+            no_rebind,
+        } => {
             let bind = if *no_rebind { "norebind:" } else { "" };
             format!("host:forward:{bind}{local};{remote}")
         }

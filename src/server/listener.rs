@@ -7,8 +7,8 @@ use tokio::sync::Notify;
 use tracing::{error, info};
 
 use crate::device::DeviceManager;
-use crate::server::dispatcher;
 use crate::server::ADB_SERVER_PORT;
+use crate::server::dispatcher;
 
 /// Run the ADB server until `kill-server` is received or the process exits.
 ///

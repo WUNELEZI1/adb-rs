@@ -18,8 +18,8 @@ use crate::auth::AuthKey;
 use crate::device::state::{ConnectionKind, DeviceState};
 use crate::device::tcp::connect_tcp;
 use crate::device::usb::{connect_usb_device, discover_usb};
-use crate::transport::usb_transport::UsbDevice;
 use crate::transport::DeviceConnection;
+use crate::transport::usb_transport::UsbDevice;
 
 /// A device tracked by the manager.
 #[derive(Clone)]
@@ -168,7 +168,12 @@ impl DeviceManager {
                 .map(|(s, _)| s.clone())
                 .collect();
             for serial in serials {
-                let conn = self.inner.lock().await.get(&serial).map(|d| d.connection.clone());
+                let conn = self
+                    .inner
+                    .lock()
+                    .await
+                    .get(&serial)
+                    .map(|d| d.connection.clone());
                 if let Some(conn) = conn {
                     if !conn.ping().await {
                         warn!("USB device {serial} actor is dead; removing");
@@ -187,7 +192,10 @@ impl DeviceManager {
         // the working one is never reached.
         let mut by_serial: HashMap<String, Vec<&UsbDevice>> = HashMap::new();
         for dev in &discovered {
-            by_serial.entry(Self::usb_serial(dev)).or_default().push(dev);
+            by_serial
+                .entry(Self::usb_serial(dev))
+                .or_default()
+                .push(dev);
         }
         for (serial, candidates) in by_serial {
             if self.inner.lock().await.contains_key(&serial) {

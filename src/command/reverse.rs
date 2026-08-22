@@ -24,21 +24,25 @@ pub enum ReverseArgs {
     List,
     Remove(String),
     RemoveAll,
-    Forward { local: String, remote: String, no_rebind: bool },
+    Forward {
+        local: String,
+        remote: String,
+        no_rebind: bool,
+    },
 }
 
-pub async fn run(
-    client: &mut AdbClient,
-    serial: Option<&str>,
-    args: &ReverseArgs,
-) -> Result<()> {
+pub async fn run(client: &mut AdbClient, serial: Option<&str>, args: &ReverseArgs) -> Result<()> {
     let serial = resolve_serial(client, serial).await?;
     client.transport(&serial).await?;
     let service = match args {
         ReverseArgs::List => "reverse:list-forward".to_string(),
         ReverseArgs::Remove(local) => format!("reverse:remove-forward:{local}"),
         ReverseArgs::RemoveAll => "reverse:remove-forward-all".to_string(),
-        ReverseArgs::Forward { local, remote, no_rebind } => {
+        ReverseArgs::Forward {
+            local,
+            remote,
+            no_rebind,
+        } => {
             let bind = if *no_rebind { "norebind:" } else { "" };
             format!("reverse:{bind}{local};{remote}")
         }
@@ -48,17 +52,15 @@ pub async fn run(
     let mut buf = [0u8; 4096];
     match args {
         // Long-lived tunnel: stream device bytes until the link closes.
-        ReverseArgs::Forward { .. } => {
-            loop {
-                match stream.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        print!("{}", String::from_utf8_lossy(&buf[..n]));
-                        let _ = std::io::stdout().flush();
-                    }
+        ReverseArgs::Forward { .. } => loop {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    print!("{}", String::from_utf8_lossy(&buf[..n]));
+                    let _ = std::io::stdout().flush();
                 }
             }
-        }
+        },
         // Query/remove: read adbd's reply and exit.
         _ => {
             let mut out = Vec::new();

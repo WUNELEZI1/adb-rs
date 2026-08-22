@@ -9,7 +9,9 @@ use crate::command::resolve_serial;
 pub async fn run(client: &mut AdbClient, serial: Option<&str>) -> Result<()> {
     let serial = resolve_serial(client, serial).await?;
     client.transport(&serial).await?;
-    client.open_device_service("shell:logcat -v threadtime").await?;
+    client
+        .open_device_service("shell:logcat -v threadtime")
+        .await?;
     let stream = client.into_stream();
     let (mut cr, _cw) = stream.into_split();
     let mut stdout = tokio::io::stdout();

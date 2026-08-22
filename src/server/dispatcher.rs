@@ -9,11 +9,13 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tracing::{debug, warn};
 
-use crate::device::state::ConnectionKind;
 use crate::device::DeviceManager;
-use crate::protocol::host::{features, parse_target_addr, render_device_list, render_device_list_long};
+use crate::device::state::ConnectionKind;
+use crate::protocol::host::{
+    features, parse_target_addr, render_device_list, render_device_list_long,
+};
 use crate::server::packet::{encode_fail, read_local_message, write_okay_data};
-use crate::server::parser::{parse_host, WaitForKind, HostService};
+use crate::server::parser::{HostService, WaitForKind, parse_host};
 use crate::transport::{DeviceConnection, StreamReader, StreamWriter};
 
 /// One registered `forward` entry, owned by the server process.
@@ -168,10 +170,7 @@ pub async fn handle_connection(
             HostService::ListForward => {
                 let mut out = String::new();
                 for e in forwards().lock().unwrap().iter() {
-                    out.push_str(&format!(
-                        "any\ttcp:{}\t{}\n",
-                        e.local_port, e.remote_spec
-                    ));
+                    out.push_str(&format!("any\ttcp:{}\t{}\n", e.local_port, e.remote_spec));
                 }
                 write_okay_data(&mut stream, out.as_bytes()).await?;
             }
@@ -247,7 +246,9 @@ async fn handle_connect(
             write_okay_data(stream, msg.as_bytes()).await?;
         }
         Err(e) => {
-            stream.write_all(&encode_fail(&format!("failed to connect: {e}"))).await?;
+            stream
+                .write_all(&encode_fail(&format!("failed to connect: {e}")))
+                .await?;
         }
     }
     Ok(())
@@ -275,11 +276,7 @@ async fn handle_disconnect(
     Ok(())
 }
 
-async fn handle_forward(
-    stream: &mut TcpStream,
-    manager: &DeviceManager,
-    spec: &str,
-) -> Result<()> {
+async fn handle_forward(stream: &mut TcpStream, manager: &DeviceManager, spec: &str) -> Result<()> {
     // `norebind:` forbids replacing an existing forward on the same local
     // port; a plain forward replaces it — matching AOSP `handle_forward_request`.
     let norebind = spec.strip_prefix("norebind:").is_some();
@@ -333,9 +330,7 @@ async fn handle_forward(
         Ok(l) => l,
         Err(e) => {
             stream
-                .write_all(&encode_fail(&format!(
-                    "cannot bind tcp:{local_port}: {e}"
-                )))
+                .write_all(&encode_fail(&format!("cannot bind tcp:{local_port}: {e}")))
                 .await?;
             return Ok(());
         }
@@ -389,7 +384,11 @@ async fn proxy_device(stream: TcpStream, conn: &DeviceConnection, service: &str)
     proxy_stream(stream, writer, reader).await
 }
 
-async fn proxy_stream(stream: TcpStream, writer: StreamWriter, mut reader: StreamReader) -> Result<()> {
+async fn proxy_stream(
+    stream: TcpStream,
+    writer: StreamWriter,
+    mut reader: StreamReader,
+) -> Result<()> {
     let (mut cr, mut cw) = stream.into_split();
     let w = writer.clone();
     let t1 = tokio::spawn(async move {

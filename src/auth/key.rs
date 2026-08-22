@@ -32,7 +32,11 @@ impl AuthKey {
         let private = RsaPrivateKey::new(&mut rng, 2048).context("failed to generate RSA key")?;
         let public = RsaPublicKey::from(&private);
         let public_key_string = build_public_key_string(&public)?;
-        Ok(Self { private, public, public_key_string })
+        Ok(Self {
+            private,
+            public,
+            public_key_string,
+        })
     }
 
     /// Load the key to use for ADB authentication.
@@ -47,10 +51,15 @@ impl AuthKey {
         }
         if path.exists() {
             let text = std::fs::read_to_string(path).context("read adb key")?;
-            let private = parse_key_file(&text).context("parse adb key (PKCS#8/PKCS#1 PEM or legacy hex)")?;
+            let private =
+                parse_key_file(&text).context("parse adb key (PKCS#8/PKCS#1 PEM or legacy hex)")?;
             let public = RsaPublicKey::from(&private);
             let public_key_string = build_public_key_string(&public)?;
-            Ok(Self { private, public, public_key_string })
+            Ok(Self {
+                private,
+                public,
+                public_key_string,
+            })
         } else {
             let key = Self::generate()?;
             if let Some(parent) = path.parent() {
@@ -94,7 +103,11 @@ fn try_load_real_adb_key() -> Option<AuthKey> {
         .ok()?;
     let public = RsaPublicKey::from(&private);
     let public_key_string = build_public_key_string(&public).ok()?;
-    Some(AuthKey { private, public, public_key_string })
+    Some(AuthKey {
+        private,
+        public,
+        public_key_string,
+    })
 }
 
 fn serialize_key_file(key: &RsaPrivateKey) -> String {
