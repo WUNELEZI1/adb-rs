@@ -212,25 +212,45 @@ mod imp {
     fn reader_loop(shared: Arc<RusbHandle>, bulk_in: u8, dev_tx: mpsc::Sender<Vec<u8>>) {
         // In ADB-over-USB the device stalls its bulk-IN endpoint to signal "I
         // have no data for you right now" — this is normal protocol behaviour,
-        // not an error. Once stalled, the endpoint stays *halted* on the host
-        // controller until the host issues CLEAR_FEATURE(ENDPOINT_HALT); until
-        // then every IN request keeps returning STALL and the device can never
-        // deliver its response. So on a stall we clear the halt and re-submit.
-        // This mirrors what adb's own libusb host transport does, and is what
-        // lets us receive the device's first AUTH/CNXN message.
+        // not an error. On Linux/Mac the endpoint stays *halted* on the host
+        // controller until the host issues CLEAR_FEATURE(ENDPOINT_HALT); on
+        // Windows/WinUSB a re-submitted IN request clears the halt automatically
+        // (the stall is a per-transfer condition, not latched), so simply
+        // re-reading is enough and is what works on the widest range of devices.
+        //
+        // CRITICAL (MediaTek composite devices, e.g. 0E8D:201C MI_01): on
+        // Windows + WinUSB, libusb's explicit `clear_halt` is implemented as
+        // `WinUsb_ResetPipe`, which makes the device firmware drop and re-enumerate
+        // the interface (the PID flips 201C<->201D and the handle reports
+        // NoDevice permanently). Official adb avoids this entirely: it never
+        // calls clear_halt on stall — it just re-submits the IN request and lets
+        // WinUSB clear the stall silently. We mirror that: on a stall we FIRST
+        // re-submit without clearing; only if the stall persists past a threshold
+        // do we fall back to an explicit clear_halt (which on well-behaved
+        // devices is safe and is what Linux needs). This is the fix for
+        // "official adb connects, adb-rs shows device gone" on MediaTek.
+        const STALL_CLEAR_THRESHOLD: u32 = 5; // consecutive stalls before explicit clear_halt
+        const NO_DEVICE_RETRIES: u32 = 50; // ~2.5s budget at 50ms back-off
+        const NO_DEVICE_BACKOFF: Duration = Duration::from_millis(50);
+        const STALL_RECOVER: Duration = Duration::from_millis(10);
+
         let mut buf = vec![0u8; ADB_MAX_DATA_USB as usize];
+        let mut total: usize = 0;
+        let mut stall_count: u32 = 0;
         loop {
             match shared
                 .handle
                 .read_bulk(bulk_in, &mut buf, Duration::from_millis(1000))
             {
                 Ok(n) => {
+                    stall_count = 0;
                     if n == 0 {
                         // Zero-length / idle: briefly nap to avoid a busy-spin.
                         std::thread::sleep(Duration::from_millis(1));
                         continue;
                     }
-                    debug!("usb bulk-in received {n} bytes");
+                    total += n;
+                    debug!("usb bulk-in received {n} bytes (total {total})");
                     if dev_tx.blocking_send(buf[..n].to_vec()).is_err() {
                         break;
                     }
@@ -242,14 +262,75 @@ mod imp {
                     continue;
                 }
                 Err(rusb::Error::NoDevice) | Err(rusb::Error::Io) => {
-                    debug!("usb bulk-in: device gone");
-                    break;
+                    // On WinUSB a stall clear / pipe reset can briefly surface as
+                    // NoDevice. Retry before bailing; only give up after the
+                    // budget is exhausted (a genuine device removal).
+                    let mut retries = NO_DEVICE_RETRIES;
+                    let mut recovered = false;
+                    while retries > 0 {
+                        std::thread::sleep(NO_DEVICE_BACKOFF);
+                        match shared
+                            .handle
+                            .read_bulk(bulk_in, &mut buf, Duration::from_millis(1000))
+                        {
+                            Ok(n) => {
+                                if n > 0 {
+                                    total += n;
+                                    debug!("usb bulk-in recovered after transient gone: {n} bytes (total {total})");
+                                    if dev_tx.blocking_send(buf[..n].to_vec()).is_err() {
+                                        return;
+                                    }
+                                    recovered = true;
+                                    break;
+                                }
+                                // 0-length: device back but idle; keep polling.
+                                continue;
+                            }
+                            Err(rusb::Error::Timeout) => {
+                                // Device responsive again, just no data yet.
+                                recovered = true;
+                                break;
+                            }
+                            Err(rusb::Error::Pipe) => {
+                                // Came back stalled; re-submit without clearing
+                                // (see note above) to avoid the MediaTek reset.
+                                stall_count = 0;
+                                continue;
+                            }
+                            Err(rusb::Error::NoDevice) | Err(rusb::Error::Io) => {
+                                retries -= 1;
+                                continue;
+                            }
+                            Err(e) => {
+                                debug!("usb bulk-in transient gone, error {e}; retrying");
+                                retries -= 1;
+                                continue;
+                            }
+                        }
+                    }
+                    if !recovered {
+                        debug!("usb bulk-in: device gone permanently after {NO_DEVICE_RETRIES} retries (total {total} bytes received before drop)");
+                        break;
+                    }
                 }
                 Err(rusb::Error::Pipe) => {
-                    // Stall: clear the halt and resubmit (see note above).
-                    debug!("usb bulk-in: stalled; clearing halt and resubmitting");
-                    let _ = shared.handle.clear_halt(bulk_in);
-                    std::thread::sleep(Duration::from_millis(1));
+                    // Stall: do NOT clear_halt immediately. On Windows/WinUSB a
+                    // re-submitted IN request clears the stall automatically and
+                    // avoids the MediaTek ResetPipe trap. Only after the stall
+                    // persists past the threshold do we fall back to an explicit
+                    // clear (needed on Linux; safe on well-behaved Windows hw).
+                    stall_count += 1;
+                    if stall_count >= STALL_CLEAR_THRESHOLD {
+                        debug!("usb bulk-in: stalled {stall_count}x; clearing halt as fallback");
+                        if let Err(e) = shared.handle.clear_halt(bulk_in) {
+                            debug!("usb bulk-in: clear_halt returned {e}");
+                        }
+                        stall_count = 0;
+                        std::thread::sleep(STALL_RECOVER);
+                    } else {
+                        debug!("usb bulk-in: stalled; re-submitting without clear (win {stall_count}/{STALL_CLEAR_THRESHOLD})");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                     continue;
                 }
                 Err(e) => {
