@@ -12,14 +12,14 @@ use crate::protocol::sync::{send_arg, sync_read_exact, sync_read_header, sync_wr
 pub const SYNC_DATA_MAX: usize = 65536;
 
 /// Send the terminating `DONE` sync message: an 8-byte header whose *length*
-/// field carries the mtime (BE), with **no payload** — exactly what AOSP's
-/// `sync_send` does (`msg.data.id = ID_DONE; msg.data.size = htoll(mtime)`).
-/// A `sync_write(b"DONE", ...)` would be wrong here: it would put the length
-/// in the header and emit an 8-byte payload the device never reads, which
-/// desynchronises the next frame.
+/// field carries the mtime (**little-endian**), with **no payload** — exactly
+/// what AOSP's `sync_send` does (`msg.data.id = ID_DONE; msg.data.size =
+/// htoll(mtime)`). A `sync_write(b"DONE", ...)` would be wrong here: it would
+/// put the length in the header and emit an 8-byte payload the device never
+/// reads, which desynchronises the next frame.
 async fn send_done<S: AsyncWrite + Unpin>(stream: &mut S, mtime: u32) -> Result<()> {
     stream.write_all(b"DONE").await?;
-    stream.write_all(&mtime.to_be_bytes()).await?;
+    stream.write_all(&mtime.to_le_bytes()).await?;
     Ok(())
 }
 
@@ -53,12 +53,10 @@ pub async fn push_file<S: AsyncRead + AsyncWrite + Unpin>(
             break;
         }
         sync_write(stream, b"DATA", &buf[..n]).await?;
-        // The device acknowledges each DATA chunk with OKAY (or FAIL on error).
-        let (id, len) = sync_read_header(stream).await?;
-        if &id == b"FAIL" {
-            let msg = sync_read_exact(stream, len as usize).await?;
-            anyhow::bail!("adb push failed: {}", String::from_utf8_lossy(&msg));
-        }
+        // Per AOSP `SYNC.TXT` the server does NOT acknowledge individual DATA
+        // chunks — it replies with a single OKAY (or FAIL) only after DONE.
+        // Reading here would deadlock against a real adbd. We therefore only
+        // check the terminal response below.
         on_progress(n as u64);
     }
     send_done(stream, mtime as u32).await?;
@@ -111,7 +109,8 @@ mod tests {
             // SEND
             dev.read_exact(&mut h).await.unwrap();
             assert_eq!(&h[0..4], b"SEND");
-            let len = u32::from_be_bytes(h[4..8].try_into().unwrap()) as usize;
+            // Wire length is little-endian.
+            let len = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
             let mut arg = vec![0u8; len];
             dev.read_exact(&mut arg).await.unwrap();
             let arg = String::from_utf8(arg).unwrap();
@@ -123,15 +122,15 @@ mod tests {
             // DATA chunk
             dev.read_exact(&mut h).await.unwrap();
             assert_eq!(&h[0..4], b"DATA");
-            let dlen = u32::from_be_bytes(h[4..8].try_into().unwrap()) as usize;
+            let dlen = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
             let mut data = vec![0u8; dlen];
             dev.read_exact(&mut data).await.unwrap();
             assert_eq!(&data, b"hello world");
-            dev.write_all(b"OKAY\0\0\0\0").await.unwrap();
+            // AOSP: no OKAY after DATA. The device only replies after DONE.
             // DONE: header-only, length field = mtime
             dev.read_exact(&mut h).await.unwrap();
             assert_eq!(&h[0..4], b"DONE");
-            let mtime = u32::from_be_bytes(h[4..8].try_into().unwrap());
+            let mtime = u32::from_le_bytes(h[4..8].try_into().unwrap());
             assert!(mtime > 0);
             dev.write_all(b"OKAY\0\0\0\0").await.unwrap();
         });
@@ -155,7 +154,7 @@ mod tests {
             // SEND "<dir>/",16877
             dev.read_exact(&mut h).await.unwrap();
             assert_eq!(&h[0..4], b"SEND");
-            let len = u32::from_be_bytes(h[4..8].try_into().unwrap()) as usize;
+            let len = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
             let mut arg = vec![0u8; len];
             dev.read_exact(&mut arg).await.unwrap();
             let arg = String::from_utf8(arg).unwrap();
@@ -165,7 +164,7 @@ mod tests {
             // DONE (length 0)
             dev.read_exact(&mut h).await.unwrap();
             assert_eq!(&h[0..4], b"DONE");
-            assert_eq!(u32::from_be_bytes(h[4..8].try_into().unwrap()), 0);
+            assert_eq!(u32::from_le_bytes(h[4..8].try_into().unwrap()), 0);
             dev.write_all(b"OKAY\0\0\0\0").await.unwrap();
         });
         push_dir(&mut client, "/data/local/tmp/newdir")

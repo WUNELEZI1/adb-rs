@@ -1,8 +1,13 @@
 //! Low-level ADB `sync:` protocol primitives (request/response framing).
 //!
-//! The sync protocol uses 8-byte headers: a 4-byte big-endian ID
+//! The sync protocol uses 8-byte headers: a 4-byte ID
 //! (`SEND`/`RECV`/`DATA`/`DONE`/`OKAY`/`FAIL`/`STAT`/`LIST`/`DENT`/`QUIT`)
-//! followed by a 4-byte big-endian length, then the payload.
+//! followed by a 4-byte **little-endian** length, then the payload.
+//!
+//! Per AOSP `adb/SYNC.TXT`: *"In fact all binary integers are Little-Endian in
+//! the sync mode."* Lengths are written with `htoll()` / read with `ltohl()` on
+//! the wire. The client never reads a response for chunk (`DATA`) requests — the
+//! server replies with a single `OKAY` only after the final `DONE`.
 //!
 //! The functions are generic over any `AsyncRead + AsyncWrite` so they can be
 //! unit-tested against an in-memory pipe rather than a real device socket.
@@ -17,7 +22,7 @@ pub(crate) async fn sync_write<S: AsyncWrite + Unpin>(
     data: &[u8],
 ) -> Result<()> {
     stream.write_all(id).await?;
-    stream.write_all(&(data.len() as u32).to_be_bytes()).await?;
+    stream.write_all(&(data.len() as u32).to_le_bytes()).await?;
     stream.write_all(data).await?;
     Ok(())
 }
@@ -30,15 +35,27 @@ pub(crate) async fn sync_read_header<S: AsyncRead + Unpin>(
     stream.read_exact(&mut h).await?;
     let mut id = [0u8; 4];
     id.copy_from_slice(&h[0..4]);
-    let len = u32::from_be_bytes(h[4..8].try_into().unwrap());
+    let len = u32::from_le_bytes(h[4..8].try_into().unwrap());
     Ok((id, len))
 }
 
 /// Read exactly `n` bytes from the sync stream.
+///
+/// `n` comes from a device-supplied length field. A hostile or buggy device
+/// could claim a huge length (e.g. `0xFFFFFFFF`) and cause a multi-GiB
+/// allocation, so we refuse anything over [`SYNC_READ_MAX`].
 pub(crate) async fn sync_read_exact<S: AsyncRead + Unpin>(
     stream: &mut S,
     n: usize,
 ) -> Result<Vec<u8>> {
+    const SYNC_READ_MAX: usize = 16 * 1024 * 1024;
+    if n > SYNC_READ_MAX {
+        bail!(
+            "sync: refusing to allocate {} bytes (max {})",
+            n,
+            SYNC_READ_MAX
+        );
+    }
     let mut buf = vec![0u8; n];
     if n > 0 {
         stream.read_exact(&mut buf).await?;
@@ -131,30 +148,30 @@ pub async fn sync_quit<S: AsyncWrite + Unpin>(stream: &mut S) -> Result<()> {
     sync_write(stream, b"QUIT", &[]).await
 }
 
-/// Parse the 12-byte `STAT` payload: mode (BE), size (BE), mtime (BE).
+/// Parse the 12-byte `STAT` payload: mode (LE), size (LE), mtime (LE).
 pub(crate) fn parse_stat(body: &[u8]) -> Result<FileStat> {
     if body.len() < 12 {
         bail!("sync STAT payload too short ({} bytes)", body.len());
     }
-    let u32be = |o: usize| u32::from_be_bytes(body[o..o + 4].try_into().unwrap());
+    let u32le = |o: usize| u32::from_le_bytes(body[o..o + 4].try_into().unwrap());
     Ok(FileStat {
-        mode: u32be(0),
-        size: u32be(4) as u64,
-        mtime: u32be(8) as u64,
+        mode: u32le(0),
+        size: u32le(4) as u64,
+        mtime: u32le(8) as u64,
     })
 }
 
-/// Parse a `DENT` payload: mode, size, mtime, namelen (all BE u32) followed by
+/// Parse a `DENT` payload: mode, size, mtime, namelen (all LE u32) followed by
 /// the name bytes.
 pub(crate) fn parse_dent(body: &[u8]) -> Result<DirEntry> {
     if body.len() < 16 {
         bail!("sync DENT payload too short ({} bytes)", body.len());
     }
-    let u32be = |o: usize| u32::from_be_bytes(body[o..o + 4].try_into().unwrap());
-    let mode = u32be(0);
-    let size = u32be(4) as u64;
-    let mtime = u32be(8) as u64;
-    let name_len = u32be(12) as usize;
+    let u32le = |o: usize| u32::from_le_bytes(body[o..o + 4].try_into().unwrap());
+    let mode = u32le(0);
+    let size = u32le(4) as u64;
+    let mtime = u32le(8) as u64;
+    let name_len = u32le(12) as usize;
     let name = if body.len() >= 16 + name_len {
         String::from_utf8_lossy(&body[16..16 + name_len]).into_owned()
     } else {
@@ -186,9 +203,9 @@ mod tests {
     #[test]
     fn stat_payload_parses_mode_size_mtime() {
         let mut b = Vec::new();
-        b.extend_from_slice(&0o100644u32.to_be_bytes()); // regular file
-        b.extend_from_slice(&1234u32.to_be_bytes());
-        b.extend_from_slice(&1_700_000_000u32.to_be_bytes());
+        b.extend_from_slice(&0o100644u32.to_le_bytes()); // regular file
+        b.extend_from_slice(&1234u32.to_le_bytes());
+        b.extend_from_slice(&1_700_000_000u32.to_le_bytes());
         let s = parse_stat(&b).unwrap();
         assert_eq!(s.mode, 0o100644);
         assert_eq!(s.size, 1234);
@@ -202,10 +219,10 @@ mod tests {
         let mode = 0o040755u32; // directory
         let name = b"subdir";
         let mut b = Vec::new();
-        b.extend_from_slice(&mode.to_be_bytes());
-        b.extend_from_slice(&0u32.to_be_bytes());
-        b.extend_from_slice(&0u32.to_be_bytes());
-        b.extend_from_slice(&(name.len() as u32).to_be_bytes());
+        b.extend_from_slice(&mode.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&(name.len() as u32).to_le_bytes());
         b.extend_from_slice(name);
         let e = parse_dent(&b).unwrap();
         assert_eq!(e.name, "subdir");
@@ -225,19 +242,20 @@ mod tests {
         let (mut client, mut dev) = tokio::io::duplex(1024);
         let dev_task = tokio::spawn(async move {
             // Read the STAT request (id + len + path) and echo a STAT reply.
+            // The wire length is little-endian (AOSP SYNC.TXT).
             let mut h = [0u8; 8];
             dev.read_exact(&mut h).await.unwrap();
-            let len = u32::from_be_bytes(h[4..8].try_into().unwrap()) as usize;
+            let len = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
             let mut path = vec![0u8; len];
             dev.read_exact(&mut path).await.unwrap();
             assert_eq!(&path, b"/data/local/tmp");
             // Reply: id STAT, len 12, body(mode,size,mtime).
             let mut reply = vec![0u8; 8 + 12];
             reply[0..4].copy_from_slice(b"STAT");
-            reply[4..8].copy_from_slice(&12u32.to_be_bytes());
-            reply[8..12].copy_from_slice(&0o100644u32.to_be_bytes());
-            reply[12..16].copy_from_slice(&42u32.to_be_bytes());
-            reply[16..20].copy_from_slice(&9u32.to_be_bytes());
+            reply[4..8].copy_from_slice(&12u32.to_le_bytes());
+            reply[8..12].copy_from_slice(&0o100644u32.to_le_bytes());
+            reply[12..16].copy_from_slice(&42u32.to_le_bytes());
+            reply[16..20].copy_from_slice(&9u32.to_le_bytes());
             dev.write_all(&reply).await.unwrap();
         });
         let st = sync_stat(&mut client, "/data/local/tmp").await.unwrap();
