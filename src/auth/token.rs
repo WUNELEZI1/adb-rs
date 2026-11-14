@@ -24,7 +24,9 @@ pub fn verify(key: &AuthKey, token: &[u8], sig: &[u8]) -> bool {
     verifying_key.verify(token, &signature).is_ok()
 }
 
-/// The payload to send for an `AUTH RSAPUBLICKEY` message (base64 DER + comment).
+/// The payload for `AUTH RSAPUBLICKEY`: base64(mincrypt key) + comment + NUL.
 pub fn public_key_payload(key: &AuthKey) -> Vec<u8> {
-    key.public_key_string.as_bytes().to_vec()
+    let mut payload = key.public_key_string.as_bytes().to_vec();
+    payload.push(0);
+    payload
 }

@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::Notify;
 
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
@@ -43,13 +42,11 @@ pub async fn run(
 
     let interactive = command.is_empty();
     let exit_code = Arc::new(std::sync::Mutex::new(None));
-    let reader_done = Arc::new(Notify::new());
 
     // Reader: decode Shell v2 frames from the device, route stdout/stderr,
     // and capture the exit code.
     let exit_code_r = exit_code.clone();
-    let reader_done_r = reader_done.clone();
-    let reader = tokio::spawn(async move {
+    let mut reader = tokio::spawn(async move {
         let mut buf: Vec<u8> = Vec::new();
         let mut stdout = tokio::io::stdout();
         let mut stderr = tokio::io::stderr();
@@ -79,13 +76,10 @@ pub async fn run(
                                 let _ = stderr.flush().await;
                             }
                             ShellV2Id::Exit => {
-                                if frame.payload.len() >= 4 {
-                                    let code =
-                                        i32::from_le_bytes(frame.payload[0..4].try_into().unwrap());
-                                    *exit_code_r.lock().unwrap() = Some(code);
-                                }
-                                reader_done_r.notify_one();
-                                return;
+                                // AOSP sends exactly one byte. Keep draining frames
+                                // until the transport closes so trailing output is not lost.
+                                let code = frame.payload.first().copied().unwrap_or(255);
+                                *exit_code_r.lock().unwrap() = Some(i32::from(code));
                             }
                             // Stdin/CloseStdin/WindowSize are host→device only;
                             // ignore anything unexpected.
@@ -96,13 +90,12 @@ pub async fn run(
                 }
             }
         }
-        reader_done_r.notify_one();
     });
 
     // Writer: for interactive shells, pump local stdin into Stdin frames and
     // signal EOF with CloseStdin. For non-interactive commands there is no
     // stdin, so we send CloseStdin immediately so the device stops waiting.
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         if interactive {
             let mut stdin = tokio::io::stdin();
             let mut chunk = [0u8; 8192];
@@ -125,11 +118,23 @@ pub async fn run(
             .await;
     });
 
-    let _ = tokio::join!(reader, writer);
+    // If the device closes an interactive shell while local stdin is still open,
+    // joining both tasks would hang forever. Once the reader ends, cancel stdin;
+    // if stdin ends first, keep reading until the remote command exits.
+    tokio::select! {
+        _ = &mut reader => {
+            writer.abort();
+            let _ = writer.await;
+        }
+        _ = &mut writer => {
+            let _ = reader.await;
+        }
+    }
 
-    // Mirror `adb shell` semantics: propagate the remote command's exit code
-    // as our own process exit code so callers can branch on `$?`.
-    if let Some(code) = *exit_code.lock().unwrap() {
+    // Mirror `adb shell`: propagate the one-byte remote status. A stream that
+    // ends without an Exit frame is an abnormal termination and returns 255.
+    let code = exit_code.lock().unwrap().unwrap_or(255);
+    if code != 0 {
         std::process::exit(code);
     }
     Ok(())

@@ -1,42 +1,20 @@
-//! ADB *Shell v2* protocol — service `shell,v2:<command>`.
+//! ADB Shell v2 (`shell,v2[,OPTIONS]:<command>`) framing.
 //!
-//! Shell v2 multiplexes a single stream into typed frames so the client can
-//! separate `stdout` from `stderr` and learn the command's exit code — things
-//! the legacy `shell:` (v1) service cannot do (v1 merges everything and gives
-//! no reliable exit status). This is what Google's `adb shell` uses to report
-//! `$?` and to color stderr distinctly.
-//!
-//! Wire format of every frame (AOSP `system/core/shell_protocol.h`):
-//!
-//! ```text
-//! +--------+-------------------+-------------------+
-//! | id: u8 | len: u32 (LE)     | payload: len bytes |
-//! +--------+-------------------+-------------------+
-//! ```
-//!
-//! `id` values follow the *current* AOSP enumeration (the one where
-//! `kIdInvalid = 0` and everything is shifted up by one). Older adbd used a
-//! different numbering; all devices we target (modern Android) speak the
-//! current one.
+//! Every frame is a one-byte id, a four-byte little-endian payload length and
+//! the payload. The numeric ids below are the stable AOSP `ShellProtocol::Id`
+//! values; there is no shifted "current" numbering.
 
-/// Shell v2 frame identifier (current AOSP `shell_protocol.h`).
+/// Shell v2 frame identifier (AOSP `shell_protocol.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ShellV2Id {
-    /// Malformed / unknown frame.
-    Invalid = 0,
-    /// Client → device: data written to the command's stdin.
-    Stdin = 1,
-    /// Device → client: command stdout.
-    Stdout = 2,
-    /// Device → client: command stderr.
-    Stderr = 3,
-    /// Device → client: 4-byte LE exit code, then stream closes.
-    Exit = 4,
-    /// Client → device: stdin reached EOF (no more Stdin frames).
-    CloseStdin = 5,
-    /// Either direction: 4× u32 LE = (rows, cols, width_px, height_px).
-    WindowSizeChange = 6,
+    Stdin = 0,
+    Stdout = 1,
+    Stderr = 2,
+    Exit = 3,
+    CloseStdin = 4,
+    WindowSizeChange = 5,
+    Invalid = 255,
 }
 
 impl TryFrom<u8> for ShellV2Id {
@@ -44,13 +22,13 @@ impl TryFrom<u8> for ShellV2Id {
 
     fn try_from(v: u8) -> Result<Self, ()> {
         match v {
-            0 => Ok(ShellV2Id::Invalid),
-            1 => Ok(ShellV2Id::Stdin),
-            2 => Ok(ShellV2Id::Stdout),
-            3 => Ok(ShellV2Id::Stderr),
-            4 => Ok(ShellV2Id::Exit),
-            5 => Ok(ShellV2Id::CloseStdin),
-            6 => Ok(ShellV2Id::WindowSizeChange),
+            0 => Ok(Self::Stdin),
+            1 => Ok(Self::Stdout),
+            2 => Ok(Self::Stderr),
+            3 => Ok(Self::Exit),
+            4 => Ok(Self::CloseStdin),
+            5 => Ok(Self::WindowSizeChange),
+            255 => Ok(Self::Invalid),
             _ => Err(()),
         }
     }
@@ -65,14 +43,13 @@ pub fn encode_message(id: ShellV2Id, payload: &[u8]) -> Vec<u8> {
     v
 }
 
-/// Build a `WindowSizeChange` payload (rows, cols, width_px=0, height_px=0).
+/// Build the ASCII, NUL-terminated winsize payload used by AOSP:
+/// `<rows>x<cols>,<width_px>x<height_px>\0`.
 pub fn window_size(rows: u16, cols: u16) -> Vec<u8> {
-    let mut p = Vec::with_capacity(16);
-    p.extend_from_slice(&(rows as u32).to_le_bytes());
-    p.extend_from_slice(&(cols as u32).to_le_bytes());
-    p.extend_from_slice(&0u32.to_le_bytes());
-    p.extend_from_slice(&0u32.to_le_bytes());
-    encode_message(ShellV2Id::WindowSizeChange, &p)
+    encode_message(
+        ShellV2Id::WindowSizeChange,
+        format!("{rows}x{cols},0x0\0").as_bytes(),
+    )
 }
 
 /// A decoded Shell v2 frame.
@@ -82,58 +59,56 @@ pub struct Frame {
     pub payload: Vec<u8>,
 }
 
-/// Decode one Shell v2 frame from the front of `buf`.
+/// Decode one complete frame from the front of `buf`.
 ///
-/// Returns `(frame, bytes_consumed)` when a full frame is present, or `None`
-/// when more bytes are needed (or the leading byte is not a valid id, in which
-/// case the caller should treat the stream as legacy/raw).
+/// `None` means that more bytes are needed, or that the id/length is invalid.
 pub fn decode_frame(buf: &[u8]) -> Option<(Frame, usize)> {
-    if buf.is_empty() {
-        return None;
-    }
-    let id = match ShellV2Id::try_from(buf[0]) {
-        Ok(id) => id,
-        // A leading byte that is not a valid Shell v2 id means this is not a
-        // v2 stream (legacy `shell:` or garbage); surface `Invalid` so the
-        // caller can fall back to raw copy instead of stalling forever.
-        Err(()) => return None,
-    };
     if buf.len() < 5 {
         return None;
     }
-    let len = u32::from_le_bytes(buf[1..5].try_into().unwrap()) as usize;
-    // Defensive bound: a payload larger than this can never arrive on a shell
-    // stream; treat as a desync rather than waiting for bytes that won't come.
+    let id = ShellV2Id::try_from(buf[0]).ok()?;
+    if id == ShellV2Id::Invalid {
+        return None;
+    }
+    let len = u32::from_le_bytes(buf[1..5].try_into().ok()?) as usize;
     const MAX_SHELL_PAYLOAD: usize = 16 * 1024 * 1024;
     if len > MAX_SHELL_PAYLOAD {
         return None;
     }
-    let total = 5 + len;
+    let total = 5usize.checked_add(len)?;
     if buf.len() < total {
         return None;
     }
-    let payload = buf[5..total].to_vec();
-    Some((Frame { id, payload }, total))
+    Some((
+        Frame {
+            id,
+            payload: buf[5..total].to_vec(),
+        },
+        total,
+    ))
 }
 
-/// Build `shell,v2:<command>` with optional PTY parameters appended as
-/// `;KEY=value` tokens (same encoding as the v1 `shell:` service).
+/// Build `shell,v2[,TERM=...][,cols=...][,rows=...]:<command>`.
+/// Options belong before the colon; putting them after the command changes the
+/// command executed by the remote shell instead of configuring the service.
 pub fn shell_v2_service(
     command: &str,
     term: Option<&str>,
     cols: Option<u16>,
     rows: Option<u16>,
 ) -> String {
-    let mut s = format!("shell,v2:{command}");
+    let mut s = String::from("shell,v2");
     if let Some(t) = term {
-        s.push_str(&format!(";TERM={t}"));
+        s.push_str(&format!(",TERM={t}"));
     }
     if let Some(c) = cols {
-        s.push_str(&format!(";cols={c}"));
+        s.push_str(&format!(",cols={c}"));
     }
     if let Some(r) = rows {
-        s.push_str(&format!(";rows={r}"));
+        s.push_str(&format!(",rows={r}"));
     }
+    s.push(':');
+    s.push_str(command);
     s
 }
 
@@ -142,11 +117,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ids_match_aosp() {
+        assert_eq!(ShellV2Id::Stdin as u8, 0);
+        assert_eq!(ShellV2Id::Stdout as u8, 1);
+        assert_eq!(ShellV2Id::Stderr as u8, 2);
+        assert_eq!(ShellV2Id::Exit as u8, 3);
+        assert_eq!(ShellV2Id::CloseStdin as u8, 4);
+        assert_eq!(ShellV2Id::WindowSizeChange as u8, 5);
+        assert_eq!(ShellV2Id::Invalid as u8, 255);
+    }
+
+    #[test]
     fn encode_decode_roundtrip_stdout() {
         let frame = encode_message(ShellV2Id::Stdout, b"hello");
-        assert_eq!(frame[0], ShellV2Id::Stdout as u8);
+        assert_eq!(frame[0], 1);
         assert_eq!(&frame[1..5], &5u32.to_le_bytes());
-        assert_eq!(&frame[5..], b"hello");
         let (decoded, consumed) = decode_frame(&frame).unwrap();
         assert_eq!(decoded.id, ShellV2Id::Stdout);
         assert_eq!(decoded.payload, b"hello");
@@ -154,13 +139,12 @@ mod tests {
     }
 
     #[test]
-    fn decode_exit_code() {
-        let payload = 42i32.to_le_bytes();
-        let frame = encode_message(ShellV2Id::Exit, &payload);
+    fn exit_payload_is_one_byte() {
+        let frame = encode_message(ShellV2Id::Exit, &[42]);
+        assert_eq!(frame.len(), 6);
         let (decoded, _) = decode_frame(&frame).unwrap();
         assert_eq!(decoded.id, ShellV2Id::Exit);
-        let code = i32::from_le_bytes(decoded.payload.try_into().unwrap());
-        assert_eq!(code, 42);
+        assert_eq!(decoded.payload, vec![42]);
     }
 
     #[test]
@@ -168,38 +152,39 @@ mod tests {
         let mut buf = Vec::new();
         buf.extend_from_slice(&encode_message(ShellV2Id::Stdout, b"ab"));
         buf.extend_from_slice(&encode_message(ShellV2Id::Stderr, b"cd"));
-        buf.extend_from_slice(&encode_message(ShellV2Id::Exit, &0i32.to_le_bytes()));
+        buf.extend_from_slice(&encode_message(ShellV2Id::Exit, &[0]));
         let (f1, c1) = decode_frame(&buf).unwrap();
-        assert_eq!(f1, Frame { id: ShellV2Id::Stdout, payload: b"ab".to_vec() });
+        assert_eq!(f1.id, ShellV2Id::Stdout);
         let (f2, c2) = decode_frame(&buf[c1..]).unwrap();
-        assert_eq!(f2, Frame { id: ShellV2Id::Stderr, payload: b"cd".to_vec() });
+        assert_eq!(f2.id, ShellV2Id::Stderr);
         let (f3, c3) = decode_frame(&buf[c1 + c2..]).unwrap();
         assert_eq!(f3.id, ShellV2Id::Exit);
         assert_eq!(c1 + c2 + c3, buf.len());
     }
 
     #[test]
-    fn decode_incomplete_returns_none() {
+    fn decode_incomplete_or_invalid_returns_none() {
         let frame = encode_message(ShellV2Id::Stdout, b"hello world");
-        // Truncate the payload.
         assert!(decode_frame(&frame[..7]).is_none());
+        assert!(decode_frame(&[7, 0, 0, 0, 0]).is_none());
+        assert!(decode_frame(&[255, 0, 0, 0, 0]).is_none());
     }
 
     #[test]
-    fn invalid_leading_byte_is_none() {
-        // Byte 7 is not a valid Shell v2 id.
-        assert!(decode_frame(&[7u8, 0, 0, 0, 0]).is_none());
-    }
-
-    #[test]
-    fn window_size_payload_layout() {
+    fn window_size_matches_aosp_ascii_layout() {
         let msg = window_size(40, 120);
         assert_eq!(msg[0], ShellV2Id::WindowSizeChange as u8);
+        assert_eq!(&msg[5..], b"40x120,0x0\0");
         let len = u32::from_le_bytes(msg[1..5].try_into().unwrap()) as usize;
-        assert_eq!(len, 16);
-        let body = &msg[5..];
-        assert_eq!(&body[0..4], &40u32.to_le_bytes());
-        assert_eq!(&body[4..8], &120u32.to_le_bytes());
-        assert_eq!(&body[8..16], &[0u8; 8]);
+        assert_eq!(len, msg.len() - 5);
+    }
+
+    #[test]
+    fn service_options_precede_command() {
+        assert_eq!(
+            shell_v2_service("echo hi; pwd", Some("xterm"), Some(120), Some(40)),
+            "shell,v2,TERM=xterm,cols=120,rows=40:echo hi; pwd"
+        );
+        assert_eq!(shell_v2_service("", None, None, None), "shell,v2:");
     }
 }

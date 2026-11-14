@@ -23,6 +23,21 @@ async fn send_done<S: AsyncWrite + Unpin>(stream: &mut S, mtime: u32) -> Result<
     Ok(())
 }
 
+/// Read the single terminal response after DONE. Only `OKAY` with a zero
+/// length is success; treating DONE/DATA/unknown ids as success hides errors.
+async fn read_terminal_status<S: AsyncRead + Unpin>(stream: &mut S) -> Result<()> {
+    let (id, len) = sync_read_header(stream).await?;
+    match &id {
+        b"OKAY" if len == 0 => Ok(()),
+        b"OKAY" => anyhow::bail!("adb push: OKAY response has nonzero length {len}"),
+        b"FAIL" => {
+            let msg = sync_read_exact(stream, len as usize).await?;
+            anyhow::bail!("adb push failed: {}", String::from_utf8_lossy(&msg));
+        }
+        other => anyhow::bail!("adb push: unexpected terminal response {other:?}"),
+    }
+}
+
 /// Push a local file to `remote` on the device, reporting progress in bytes.
 pub async fn push_file<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
@@ -61,13 +76,7 @@ pub async fn push_file<S: AsyncRead + AsyncWrite + Unpin>(
     }
     send_done(stream, mtime as u32).await?;
 
-    // Final status from the device.
-    let (id, len) = sync_read_header(stream).await?;
-    if &id == b"FAIL" {
-        let msg = sync_read_exact(stream, len as usize).await?;
-        anyhow::bail!("adb push failed: {}", String::from_utf8_lossy(&msg));
-    }
-    Ok(())
+    read_terminal_status(stream).await
 }
 
 /// Create a remote directory by sending a `SEND` whose path ends with `/`.
@@ -81,12 +90,7 @@ pub async fn push_dir<S: AsyncRead + AsyncWrite + Unpin>(
     let arg = send_arg(&dir, 0o40755);
     sync_write(stream, b"SEND", arg.as_bytes()).await?;
     send_done(stream, 0).await?;
-    let (id, len) = sync_read_header(stream).await?;
-    if &id == b"FAIL" {
-        let msg = sync_read_exact(stream, len as usize).await?;
-        anyhow::bail!("adb push (mkdir) failed: {}", String::from_utf8_lossy(&msg));
-    }
-    Ok(())
+    read_terminal_status(stream).await
 }
 
 #[cfg(test)]
@@ -144,6 +148,16 @@ mod tests {
         assert_eq!(total, 11);
         dev_task.await.unwrap();
         let _ = std::fs::remove_file(&local);
+    }
+
+    #[tokio::test]
+    async fn terminal_status_rejects_non_okay_response() {
+        let (mut client, mut dev) = tokio::io::duplex(64);
+        let dev_task = tokio::spawn(async move {
+            dev.write_all(b"DONE\0\0\0\0").await.unwrap();
+        });
+        assert!(read_terminal_status(&mut client).await.is_err());
+        dev_task.await.unwrap();
     }
 
     #[tokio::test]

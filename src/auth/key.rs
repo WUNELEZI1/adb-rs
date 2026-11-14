@@ -2,16 +2,19 @@
 //!
 //! The RSA key is persisted as PKCS#8 PEM (we reuse rsa's own pkcs1/pkcs8
 //! encoders rather than hand-rolling a component format). The public key is
-//! exported in the ADB wire format: `base64(PKCS#1 RSAPublicKey DER) <user>@<host>`.
+//! exported in the ADB wire format: `base64(android_pubkey) <user>@<host>`, where
+//! `android_pubkey` is the 524-byte mincrypt structure (not PKCS#1 DER).
 //!
 //! A legacy hex-component format (`n=/e=/d=/p=/q=`) from earlier adb-rs builds
 //! is still accepted on load so an existing on-disk key keeps working.
 
 use anyhow::{Context, Result};
-use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPublicKey};
+use crypto_bigint::BoxedUint;
+use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use rsa::signature::{RandomizedSigner, SignatureEncoding};
+use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha1::Sha1;
 
@@ -88,9 +91,60 @@ impl AuthKey {
 }
 
 fn build_public_key_string(public: &RsaPublicKey) -> Result<String> {
-    let der = public.to_pkcs1_der().context("encode public key DER")?;
-    let b64 = base64_encode(der.as_ref());
+    let encoded = android_pubkey_encode(public)?;
+    let b64 = base64_encode(&encoded);
     Ok(format!("{} {}", b64, utils::host_tag()))
+}
+
+/// Encode a 2048-bit RSA public key in AOSP mincrypt `RSAPublicKey` layout:
+/// `len: u32`, `n0inv: u32`, `n[64]`, `rr[64]`, `exponent: u32`.
+/// Multi-byte words and the two big-integer arrays are little-endian.
+fn android_pubkey_encode(public: &RsaPublicKey) -> Result<Vec<u8>> {
+    const WORDS: u32 = 64;
+    const MODULUS_BYTES: usize = 256;
+    const MODULUS_BITS: u32 = MODULUS_BYTES as u32 * 8;
+
+    let n = public.n().as_ref();
+    let n_le = n.to_le_bytes();
+    if n_le.len() != MODULUS_BYTES {
+        anyhow::bail!(
+            "ADB authentication requires a 2048-bit RSA key (modulus is {} bytes)",
+            n_le.len()
+        );
+    }
+
+    // n0inv = -n^(-1) mod 2^32. Newton iteration doubles the number of
+    // correct low bits each round: 1 -> 2 -> 4 -> 8 -> 16 -> 32.
+    let n0 = u32::from_le_bytes(n_le[0..4].try_into().unwrap());
+    let mut inverse = 1u32;
+    for _ in 0..5 {
+        inverse = inverse.wrapping_mul(2u32.wrapping_sub(n0.wrapping_mul(inverse)));
+    }
+    let n0inv = inverse.wrapping_neg();
+
+    // rr = R^2 mod n, with R = 2^2048. A 4097-bit allocation leaves room for
+    // the bit at position 4096 while retaining fixed-precision arithmetic.
+    let r_squared = BoxedUint::one_with_precision(MODULUS_BITS * 2 + 1).shl(MODULUS_BITS * 2);
+    let rr = r_squared.rem_vartime(public.n()).to_le_bytes();
+    if rr.len() != MODULUS_BYTES {
+        anyhow::bail!("failed to encode Montgomery R^2 for ADB public key");
+    }
+
+    let e_bytes = public.e().to_be_bytes_trimmed_vartime();
+    if e_bytes.is_empty() || e_bytes.len() > 4 {
+        anyhow::bail!("ADB RSA public exponent does not fit in u32");
+    }
+    let exponent = e_bytes
+        .iter()
+        .fold(0u32, |value, byte| (value << 8) | u32::from(*byte));
+
+    let mut out = Vec::with_capacity(4 + 4 + MODULUS_BYTES * 2 + 4);
+    out.extend_from_slice(&WORDS.to_le_bytes());
+    out.extend_from_slice(&n0inv.to_le_bytes());
+    out.extend_from_slice(&n_le);
+    out.extend_from_slice(&rr);
+    out.extend_from_slice(&exponent.to_le_bytes());
+    Ok(out)
 }
 
 /// Attempt to load Google's existing `adb` key for signing, without writing to
@@ -202,6 +256,25 @@ mod tests {
             verifying_key.verify(token, &signature).is_ok(),
             "device-style SHA1+PKCS1v15 verification of the token-only signature must pass"
         );
+    }
+
+    #[test]
+    fn public_key_uses_android_mincrypt_layout() {
+        let key = AuthKey::generate().expect("generate key");
+        let encoded = android_pubkey_encode(&key.public).expect("encode Android public key");
+        assert_eq!(encoded.len(), 524);
+        assert_eq!(u32::from_le_bytes(encoded[0..4].try_into().unwrap()), 64);
+
+        let n0inv = u32::from_le_bytes(encoded[4..8].try_into().unwrap());
+        let n_le = key.public.n().to_le_bytes();
+        let n0 = u32::from_le_bytes(n_le[0..4].try_into().unwrap());
+        assert_eq!(n0.wrapping_mul(n0inv), u32::MAX);
+        assert_eq!(&encoded[8..264], n_le.as_ref());
+
+        let exponent = u32::from_le_bytes(encoded[520..524].try_into().unwrap());
+        assert_eq!(exponent, 65537);
+        let b64 = key.public_key_string.split_whitespace().next().unwrap();
+        assert_eq!(b64.len(), 700, "base64(524 bytes) must be 700 characters");
     }
 
     /// Loads the on-disk key produced by an older adb-rs build (legacy hex

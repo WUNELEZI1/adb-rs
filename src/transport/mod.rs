@@ -388,7 +388,7 @@ impl Actor {
         // ADB identity string format is "<systemtype>:<serialno>:<banner>"
         // (protocol.txt). We are the host side, so systemtype = "host" with an
         // empty serial number.
-        let banner_bytes = format!("host::{}", host_tag()).into_bytes();
+        let banner_bytes = format!("host::{}\0", host_tag()).into_bytes();
         self.send_raw(&AdbMessage::new(
             A_CNXN,
             ADB_VERSION,
@@ -402,6 +402,10 @@ impl Actor {
         // re-sending CNXN, so we mirror that instead of giving up at 15s.
         let start = std::time::Instant::now();
         let mut got_any = false;
+        // A second TOKEN after a rejected SIGNATURE means this key is unknown.
+        // At that point AOSP presents the public key for on-device approval;
+        // endlessly signing each new challenge can never complete pairing.
+        let mut sent_signature = false;
         loop {
             // Timeout policy:
             //  * awaiting on-screen approval -> 300s (user may be slow to tap).
@@ -486,37 +490,42 @@ impl Actor {
                             }
                             A_AUTH => match msg.arg0 {
                                 ADB_AUTH_TOKEN => {
-                                    // Sign the token *alone* (AOSP adbd verifies only
-                                    // the token). The device re-issues a TOKEN after the
-                                    // user authorizes an unknown key, so we MUST re-sign
-                                    // on every TOKEN (no sticky "already signed" flag) —
-                                    // otherwise the re-challenge would be answered with a
-                                    // public key and first-time pairing would deadlock.
-                                    let sig = self.auth.sign_token(&msg.data)?;
-                                    self.send_raw(&AdbMessage::new(
-                                        A_AUTH,
-                                        ADB_AUTH_SIGNATURE,
-                                        0,
-                                        sig,
-                                    ))
-                                    .await?;
-                                    debug!("sent AUTH signature for device token");
+                                    if sent_signature {
+                                        // The previous key was rejected. Present its public
+                                        // key (NUL-terminated) so the device can ask the user
+                                        // to authorize it instead of looping on signatures.
+                                        let mut payload =
+                                            self.auth.public_key_string.as_bytes().to_vec();
+                                        payload.push(0);
+                                        self.send_raw(&AdbMessage::new(
+                                            A_AUTH,
+                                            ADB_AUTH_RSAPUBLICKEY,
+                                            0,
+                                            payload,
+                                        ))
+                                        .await?;
+                                        sent_signature = false;
+                                        self.awaiting_confirm = true;
+                                        info!(
+                                            "device rejected our signature — approve USB debugging on the device"
+                                        );
+                                    } else {
+                                        let sig = self.auth.sign_token(&msg.data)?;
+                                        self.send_raw(&AdbMessage::new(
+                                            A_AUTH,
+                                            ADB_AUTH_SIGNATURE,
+                                            0,
+                                            sig,
+                                        ))
+                                        .await?;
+                                        sent_signature = true;
+                                        debug!("sent AUTH signature for device token");
+                                    }
                                 }
                                 ADB_AUTH_RSAPUBLICKEY => {
-                                    // Device explicitly requests our public key
-                                    // (unknown key): present it and wait for approval.
-                                    let payload = self.auth.public_key_string.as_bytes().to_vec();
-                                    self.send_raw(&AdbMessage::new(
-                                        A_AUTH,
-                                        ADB_AUTH_RSAPUBLICKEY,
-                                        0,
-                                        payload,
-                                    ))
-                                    .await?;
-                                    self.awaiting_confirm = true;
-                                    info!(
-                                        "device requested public key — approve USB debugging on the device"
-                                    );
+                                    // This subtype is host -> device in ADB. Do not mirror it
+                                    // back if a broken peer sends it to us.
+                                    debug!("ignoring unexpected AUTH RSAPUBLICKEY from device");
                                 }
                                 _ => debug!("recv AUTH subcommand {}", msg.arg0),
                             },
@@ -577,7 +586,11 @@ impl Actor {
                                 in_rx,
                                 cmd_tx: self.cmd_tx.clone(),
                             };
-                            let open = AdbMessage::new(A_OPEN, local_id, 0, service.into_bytes());
+                            // ADB destination is a NUL-terminated string. Modern adbd
+                            // strips trailing NULs, while older implementations require it.
+                            let mut destination = service.into_bytes();
+                            destination.push(0);
+                            let open = AdbMessage::new(A_OPEN, local_id, 0, destination);
                             let _ = self.raw_tx.send(open.encode()).await;
                             let _ = reply.send(Ok(handle));
                         }
@@ -947,6 +960,79 @@ mod tests {
         })
         .await;
         result.expect("reverse bridge test timed out");
+    }
+
+    #[tokio::test]
+    async fn unknown_key_pairing_sends_public_key_after_rejected_signature() {
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            let (device_tx, raw_rx) = mpsc::channel::<Vec<u8>>(64);
+            let (host_tx, mut host_rx) = mpsc::channel::<Vec<u8>>(64);
+            let auth = Arc::new(AuthKey::generate().unwrap());
+            let conn = spawn_connection(raw_rx, host_tx, 4096, auth)
+                .await
+                .unwrap();
+
+            let cnxn = recv_frame(&mut host_rx).await;
+            assert_eq!(cnxn.command, A_CNXN);
+            assert_eq!(cnxn.data.last(), Some(&0));
+
+            device_tx
+                .send(AdbMessage::new(A_AUTH, ADB_AUTH_TOKEN, 0, vec![1; 20]).encode())
+                .await
+                .unwrap();
+            let signature = recv_frame(&mut host_rx).await;
+            assert_eq!(signature.command, A_AUTH);
+            assert_eq!(signature.arg0, ADB_AUTH_SIGNATURE);
+
+            // A fresh challenge after a signature means the key was rejected.
+            device_tx
+                .send(AdbMessage::new(A_AUTH, ADB_AUTH_TOKEN, 0, vec![2; 20]).encode())
+                .await
+                .unwrap();
+            let public_key = recv_frame(&mut host_rx).await;
+            assert_eq!(public_key.command, A_AUTH);
+            assert_eq!(public_key.arg0, ADB_AUTH_RSAPUBLICKEY);
+            assert_eq!(public_key.data.last(), Some(&0));
+            let text = std::str::from_utf8(&public_key.data[..public_key.data.len() - 1]).unwrap();
+            assert_eq!(text.split_whitespace().next().unwrap().len(), 700);
+
+            // Once authorized, a new challenge is signed normally again.
+            device_tx
+                .send(AdbMessage::new(A_AUTH, ADB_AUTH_TOKEN, 0, vec![3; 20]).encode())
+                .await
+                .unwrap();
+            let signature = recv_frame(&mut host_rx).await;
+            assert_eq!(signature.arg0, ADB_AUTH_SIGNATURE);
+            conn.shutdown().await;
+        })
+        .await
+        .expect("auth pairing test timed out");
+    }
+
+    #[tokio::test]
+    async fn open_service_is_nul_terminated() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let (device_tx, raw_rx) = mpsc::channel::<Vec<u8>>(64);
+            let (host_tx, mut host_rx) = mpsc::channel::<Vec<u8>>(64);
+            let auth = Arc::new(AuthKey::generate().unwrap());
+            let conn = spawn_connection(raw_rx, host_tx, 4096, auth)
+                .await
+                .unwrap();
+            let _ = recv_frame(&mut host_rx).await;
+            device_tx
+                .send(AdbMessage::new(A_CNXN, ADB_VERSION, 4096, b"device::test\0".to_vec()).encode())
+                .await
+                .unwrap();
+
+            let stream = conn.open_stream("shell:echo ok").await.unwrap();
+            let open = recv_frame(&mut host_rx).await;
+            assert_eq!(open.command, A_OPEN);
+            assert_eq!(open.data, b"shell:echo ok\0");
+            stream.close().await;
+            conn.shutdown().await;
+        })
+        .await
+        .expect("open framing test timed out");
     }
 
     #[test]

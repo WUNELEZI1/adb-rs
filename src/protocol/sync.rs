@@ -21,8 +21,10 @@ pub(crate) async fn sync_write<S: AsyncWrite + Unpin>(
     id: &[u8; 4],
     data: &[u8],
 ) -> Result<()> {
+    let len = u32::try_from(data.len())
+        .map_err(|_| anyhow::anyhow!("sync payload exceeds u32 length: {}", data.len()))?;
     stream.write_all(id).await?;
-    stream.write_all(&(data.len() as u32).to_le_bytes()).await?;
+    stream.write_all(&len.to_le_bytes()).await?;
     stream.write_all(data).await?;
     Ok(())
 }
@@ -172,11 +174,16 @@ pub(crate) fn parse_dent(body: &[u8]) -> Result<DirEntry> {
     let size = u32le(4) as u64;
     let mtime = u32le(8) as u64;
     let name_len = u32le(12) as usize;
-    let name = if body.len() >= 16 + name_len {
-        String::from_utf8_lossy(&body[16..16 + name_len]).into_owned()
-    } else {
-        String::from_utf8_lossy(&body[16..]).into_owned()
-    };
+    let end = 16usize
+        .checked_add(name_len)
+        .ok_or_else(|| anyhow::anyhow!("sync DENT name length overflow"))?;
+    if end > body.len() {
+        bail!(
+            "sync DENT name is truncated (declared {name_len} bytes, have {})",
+            body.len() - 16
+        );
+    }
+    let name = String::from_utf8_lossy(&body[16..end]).into_owned();
     Ok(DirEntry {
         name,
         mode,
@@ -231,8 +238,12 @@ mod tests {
     }
 
     #[test]
-    fn dent_short_payload_is_rejected() {
+    fn dent_short_or_truncated_payload_is_rejected() {
         assert!(parse_dent(&[0u8; 8]).is_err());
+        let mut b = vec![0u8; 16];
+        b[12..16].copy_from_slice(&10u32.to_le_bytes());
+        b.extend_from_slice(b"short");
+        assert!(parse_dent(&b).is_err());
     }
 
     #[tokio::test]
