@@ -8,6 +8,7 @@ mod auth;
 mod client;
 mod command;
 mod device;
+mod i18n;
 mod protocol;
 mod server;
 mod transport;
@@ -154,7 +155,22 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    // 语言选择优先于一切输出：`--language <LANG>` 可出现在任意位置
+    // （如 `adb-rs help --language zh-CN`），未指定时回退到环境变量。
+    i18n::detect_env();
+    let mut raw: Vec<String> = i18n::extract_from_args(std::env::args().collect());
+    // 拦截 help/-h/--help：打印当前语言的完整帮助（绕过 clap 的静态英文帮助）。
+    let wants_help = raw.iter().skip(1).any(|a| a == "-h" || a == "--help")
+        || raw.get(1).map(|a| a == "help").unwrap_or(false);
+    if wants_help {
+        print!("{}", i18n::help());
+        return Ok(());
+    }
+    // clap 从 argv[0] 开始解析；保持 argv[0] 不变。
+    if raw.is_empty() {
+        raw.push("adb-rs".to_string());
+    }
+    let cli = Cli::parse_from(raw);
 
     // `--debug` enables verbose logging for our own crate. We also export
     // `RUST_LOG` so the server child process spawned by `AdbClient` inherits
@@ -340,9 +356,9 @@ async fn main() -> Result<()> {
                         "device" => command::wait_for_device::WaitKind::Any,
                         "usb" => command::wait_for_device::WaitKind::Usb,
                         "local" => command::wait_for_device::WaitKind::Local,
-                        other => anyhow::bail!(
-                            "unknown wait-for kind: {other} (expected device|usb|local)"
-                        ),
+                        other => {
+                            anyhow::bail!("{}", i18n::tr("wait_kind_unknown", &[other]))
+                        }
                     };
                     let t = timeout.map(std::time::Duration::from_secs);
                     command::wait_for_device::run(&mut client, k, t).await?
@@ -372,9 +388,7 @@ async fn main() -> Result<()> {
                         ReverseArgs::RemoveAll
                     } else {
                         if specs.len() != 2 {
-                            anyhow::bail!(
-                                "usage: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>"
-                            );
+                            anyhow::bail!("{}", i18n::t("usage_reverse"));
                         }
                         ReverseArgs::Forward {
                             local: specs[0].clone(),
@@ -400,9 +414,7 @@ async fn main() -> Result<()> {
                         ForwardArgs::RemoveAll
                     } else {
                         if specs.len() != 2 {
-                            anyhow::bail!(
-                                "usage: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>"
-                            );
+                            anyhow::bail!("{}", i18n::t("usage_forward"));
                         }
                         ForwardArgs::Forward {
                             local: specs[0].clone(),
