@@ -18,7 +18,7 @@ pub async fn run(
     let serial = resolve_serial(client, serial).await?;
     client.transport(&serial).await?;
     client.open_device_service("sync:").await?;
-    let mut stream = client.into_stream();
+    let mut stream = client.take_stream();
 
     let stat = sync_stat(&mut stream, remote).await?;
     let mut total = 0u64;
@@ -53,10 +53,10 @@ async fn pull_recursive<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
             .await?;
         }
     } else {
-        if let Some(parent) = local.parent() {
-            if !parent.as_os_str().is_empty() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
+        if let Some(parent) = local.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            tokio::fs::create_dir_all(parent).await?;
         }
         pull_file(stream, remote, local, |n| *total += n).await?;
     }

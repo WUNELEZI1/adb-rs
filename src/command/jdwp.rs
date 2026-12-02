@@ -14,7 +14,7 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>) -> Result<()> {
     let serial = resolve_serial(client, serial).await?;
     client.transport(&serial).await?;
     client.open_device_service("jdwp").await?;
-    let mut stream = client.into_stream();
+    let mut stream = client.take_stream();
     let mut buf = [0u8; 4096];
     loop {
         match stream.read(&mut buf).await {

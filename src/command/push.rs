@@ -18,7 +18,7 @@ pub async fn run(
     let serial = resolve_serial(client, serial).await?;
     client.transport(&serial).await?;
     client.open_device_service("sync:").await?;
-    let mut stream = client.into_stream();
+    let mut stream = client.take_stream();
 
     let local_path = Path::new(local);
     let meta = tokio::fs::metadata(local_path)

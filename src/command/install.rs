@@ -21,7 +21,7 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, apk: &str) -> Res
     // 1) Push the APK.
     client.transport(&serial).await?;
     client.open_device_service("sync:").await?;
-    let mut stream = client.into_stream();
+    let mut stream = client.take_stream();
     push_file(&mut stream, Path::new(apk), &remote, |_| {}).await?;
     drop(stream);
 
@@ -36,7 +36,7 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, apk: &str) -> Res
             None,
         ))
         .await?;
-    let stream2 = client2.into_stream();
+    let stream2 = client2.take_stream();
     let (mut cr, _cw) = stream2.into_split();
     let mut out = Vec::new();
     let mut buf = [0u8; 4096];

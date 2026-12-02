@@ -20,6 +20,40 @@ use sha1::Sha1;
 
 use crate::utils;
 
+/// Create a directory with owner-only permissions on Unix (0700).
+/// On Windows the default ACL is used; failures are non-fatal (best effort),
+/// matching the previous behaviour.
+#[cfg(unix)]
+fn create_private_dir(path: &std::path::Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    let _ = builder.create(path);
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(path: &std::path::Path) {
+    let _ = std::fs::create_dir_all(path);
+}
+
+/// Write the private key with owner-only permissions on Unix (0600).
+/// A pre-existing key file with loose permissions is tightened on write too.
+#[cfg(unix)]
+fn write_private_file(path: &std::path::Path, text: String) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true).mode(0o600);
+    let mut file = opts.open(path).context("open adb key for writing")?;
+    file.write_all(text.as_bytes()).context("write adb key")?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_private_file(path: &std::path::Path, text: String) -> Result<()> {
+    std::fs::write(path, text).context("write adb key")
+}
+
 /// In-memory ADB authentication material.
 pub struct AuthKey {
     pub private: RsaPrivateKey,
@@ -66,10 +100,10 @@ impl AuthKey {
         } else {
             let key = Self::generate()?;
             if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                create_private_dir(parent);
             }
             let text = serialize_key_file(&key.private);
-            std::fs::write(path, text).context("write adb key")?;
+            write_private_file(path, text)?;
             Ok(key)
         }
     }
@@ -275,6 +309,27 @@ mod tests {
         assert_eq!(exponent, 65537);
         let b64 = key.public_key_string.split_whitespace().next().unwrap();
         assert_eq!(b64.len(), 700, "base64(524 bytes) must be 700 characters");
+    }
+
+    /// Unix: freshly written private keys must be owner-only (0600).
+    #[cfg(unix)]
+    #[test]
+    fn private_key_file_has_owner_only_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("adb_rs_key_mode_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        create_private_dir(&dir);
+        let key_path = dir.join("adbkey");
+        let key = AuthKey::generate().unwrap();
+        write_private_file(&key_path, serialize_key_file(&key.private)).unwrap();
+
+        let mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "private key must not be group/world readable");
+
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "key directory must be owner-only");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Loads the on-disk key produced by an older adb-rs build (legacy hex

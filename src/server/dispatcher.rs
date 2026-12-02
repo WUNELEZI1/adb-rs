@@ -296,14 +296,14 @@ async fn handle_forward(stream: &mut TcpStream, manager: &DeviceManager, spec: &
     // The mutex is never held across an await point (MutexGuard is !Send).
     enum Rebind {
         None,
-        Rebind(tokio::task::JoinHandle<()>),
+        Handle(tokio::task::JoinHandle<()>),
         Conflict,
     }
     let action = {
         let mut fwd = forwards().lock().unwrap();
         match fwd.iter().position(|e| e.local_port == local_port) {
             Some(_) if norebind => Rebind::Conflict,
-            Some(pos) => Rebind::Rebind(fwd.remove(pos).handle),
+            Some(pos) => Rebind::Handle(fwd.remove(pos).handle),
             None => Rebind::None,
         }
     };
@@ -319,7 +319,7 @@ async fn handle_forward(stream: &mut TcpStream, manager: &DeviceManager, spec: &
         // Await the old task's exit: abort() only schedules cancellation; the
         // listener (and its port) is released when the task's future is
         // dropped, which JoinHandle::await guarantees.
-        Rebind::Rebind(handle) => {
+        Rebind::Handle(handle) => {
             handle.abort();
             let _ = handle.await;
         }

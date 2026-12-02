@@ -742,23 +742,21 @@ impl Actor {
         // payload MUST be <= the recipient's maxdata, else the device closes
         // the link).
         let max_payload = self.effective_max_data() as usize;
-        loop {
-            let data = match self.streams.get_mut(&local_id) {
-                Some(st) => match st.pending.pop_front() {
-                    Some(d) => d,
-                    None => break,
-                },
-                None => break,
-            };
+        // Pull pending chunks while the stream exists and has data queued.
+        while let Some(data) = self
+            .streams
+            .get_mut(&local_id)
+            .and_then(|st| st.pending.pop_front())
+        {
             // Split an over-long chunk into per-packet pieces so a single large
             // write (e.g. a big `pull` block or shell stdin) is never stuck
             // behind the maxdata cap.
             let chunk = data.len().min(max_payload);
             let (to_send, rest) = data.split_at(chunk);
-            if !rest.is_empty() {
-                if let Some(st) = self.streams.get_mut(&local_id) {
-                    st.pending.push_front(rest.to_vec());
-                }
+            if !rest.is_empty()
+                && let Some(st) = self.streams.get_mut(&local_id)
+            {
+                st.pending.push_front(rest.to_vec());
             }
             let len = to_send.len() as u32;
             if len > credit {
@@ -804,6 +802,7 @@ fn hex_dump(b: &[u8]) -> String {
 ///     the actor emits `WRTE`s (respecting flow control and maxdata).
 ///   * device -> host target: drain `in_rx` (fed by the actor from `WRTE`s)
 ///     and write to the socket.
+///
 /// When either side closes, the stream is closed (CLSE to the device).
 async fn bridge_reverse(
     local_id: u32,
@@ -968,9 +967,7 @@ mod tests {
             let (device_tx, raw_rx) = mpsc::channel::<Vec<u8>>(64);
             let (host_tx, mut host_rx) = mpsc::channel::<Vec<u8>>(64);
             let auth = Arc::new(AuthKey::generate().unwrap());
-            let conn = spawn_connection(raw_rx, host_tx, 4096, auth)
-                .await
-                .unwrap();
+            let conn = spawn_connection(raw_rx, host_tx, 4096, auth).await.unwrap();
 
             let cnxn = recv_frame(&mut host_rx).await;
             assert_eq!(cnxn.command, A_CNXN);
@@ -1015,12 +1012,12 @@ mod tests {
             let (device_tx, raw_rx) = mpsc::channel::<Vec<u8>>(64);
             let (host_tx, mut host_rx) = mpsc::channel::<Vec<u8>>(64);
             let auth = Arc::new(AuthKey::generate().unwrap());
-            let conn = spawn_connection(raw_rx, host_tx, 4096, auth)
-                .await
-                .unwrap();
+            let conn = spawn_connection(raw_rx, host_tx, 4096, auth).await.unwrap();
             let _ = recv_frame(&mut host_rx).await;
             device_tx
-                .send(AdbMessage::new(A_CNXN, ADB_VERSION, 4096, b"device::test\0".to_vec()).encode())
+                .send(
+                    AdbMessage::new(A_CNXN, ADB_VERSION, 4096, b"device::test\0".to_vec()).encode(),
+                )
                 .await
                 .unwrap();
 

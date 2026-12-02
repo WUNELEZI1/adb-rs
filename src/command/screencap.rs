@@ -14,7 +14,7 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, out: Option<&str>
     let serial = resolve_serial(client, serial).await?;
     client.transport(&serial).await?;
     client.open_device_service("exec:screencap -p").await?;
-    let mut stream = client.into_stream();
+    let mut stream = client.take_stream();
 
     let path = match out {
         Some(p) => p.to_string(),

@@ -12,7 +12,7 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>) -> Result<()> {
     client
         .open_device_service("shell:logcat -v threadtime")
         .await?;
-    let stream = client.into_stream();
+    let stream = client.take_stream();
     let (mut cr, _cw) = stream.into_split();
     let mut stdout = tokio::io::stdout();
     let mut buf = [0u8; 8192];

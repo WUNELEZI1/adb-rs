@@ -23,10 +23,10 @@ pub enum WaitKind {
 pub async fn run(client: &mut AdbClient, kind: WaitKind, timeout: Option<Duration>) -> Result<()> {
     let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
     loop {
-        if let Some(d) = deadline {
-            if tokio::time::Instant::now() >= d {
-                anyhow::bail!("timeout waiting for device");
-            }
+        if let Some(d) = deadline
+            && tokio::time::Instant::now() >= d
+        {
+            anyhow::bail!("timeout waiting for device");
         }
         let hit = match client.host_command("host:devices-l").await {
             Ok(data) => {
@@ -56,7 +56,7 @@ fn match_kind_long(text: &str, kind: WaitKind) -> bool {
             let serial = parts.next()?;
             let state = parts.next()?;
             let k = parts.next().unwrap_or("");
-            (state == "device").then(|| (serial, k))
+            (state == "device").then_some((serial, k))
         })
         .collect();
     match kind {

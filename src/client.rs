@@ -32,6 +32,21 @@ impl AdbClient {
                 if debug {
                     cmd.env("RUST_LOG", "adb_rs=debug");
                 }
+                // Detach the server from the client's console/process group so
+                // that Ctrl-C on the foreground command does not also kill the
+                // long-lived server. Unix: new session; Windows: a detached
+                // process that does not attach to the parent console.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::CommandExt;
+                    cmd.process_group(0);
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const DETACHED_PROCESS: u32 = 0x0000_0008;
+                    cmd.creation_flags(DETACHED_PROCESS);
+                }
                 let _ = cmd.spawn();
                 let mut last = None;
                 let mut connected = None;
@@ -82,10 +97,14 @@ impl AdbClient {
             Ok(())
         } else if &status == b"FAIL" {
             let _ = read_local_message(stream).await;
+            #[cfg(windows)]
+            let hint = "adb kill-server 或 taskkill /F /IM adb.exe";
+            #[cfg(not(windows))]
+            let hint = "adb kill-server 或 pkill -f 'adb.*server'";
             anyhow::bail!(
                 "adb-rs server is not running — another adb daemon (adb.exe) is \
-                 occupying port 5037. Stop it first (e.g. `adb kill-server` or \
-                 `taskkill /F /IM adb.exe`) so adb-rs can start its own server."
+                 occupying port 5037. Stop it first (e.g. {hint}) so adb-rs can \
+                 start its own server."
             )
         } else {
             anyhow::bail!("unexpected response from the daemon on port 5037")
@@ -137,7 +156,7 @@ impl AdbClient {
     }
 
     /// Take ownership of the underlying socket (for raw proxying).
-    pub fn into_stream(&mut self) -> TcpStream {
+    pub fn take_stream(&mut self) -> TcpStream {
         self.stream.take().expect("stream already taken")
     }
 }

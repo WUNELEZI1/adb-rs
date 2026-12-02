@@ -97,30 +97,39 @@ pub fn detect_env() {
 }
 
 static MSGS: &[(&str, [&str; LANG_COUNT])] = &[
-    ("usage_reverse", [
-        "usage: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
-        "用法: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
-        "usage : adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
-        "использование: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
-        "uso: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
-        "الاستخدام: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
-    ]),
-    ("usage_forward", [
-        "usage: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
-        "用法: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
-        "usage : adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
-        "использование: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
-        "uso: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
-        "الاستخدام: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
-    ]),
-    ("wait_kind_unknown", [
-        "unknown wait-for kind: {0} (expected device|usb|local)",
-        "未知的 wait-for 类型: {0}（应为 device|usb|local）",
-        "type de wait-for inconnu : {0} (attendu : device|usb|local)",
-        "неизвестный тип wait-for: {0} (ожидается device|usb|local)",
-        "tipo de wait-for desconocido: {0} (esperado: device|usb|local)",
-        "نوع wait-for غير معروف: {0} (المتوقع: device|usb|local)",
-    ]),
+    (
+        "usage_reverse",
+        [
+            "usage: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
+            "用法: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
+            "usage : adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
+            "использование: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
+            "uso: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
+            "الاستخدام: adb-rs reverse [--list | --remove <local> | --remove-all] <local> <remote>",
+        ],
+    ),
+    (
+        "usage_forward",
+        [
+            "usage: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
+            "用法: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
+            "usage : adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
+            "использование: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
+            "uso: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
+            "الاستخدام: adb-rs forward [--list | --remove <local> | --remove-all] <local> <remote>",
+        ],
+    ),
+    (
+        "wait_kind_unknown",
+        [
+            "unknown wait-for kind: {0} (expected device|usb|local)",
+            "未知的 wait-for 类型: {0}（应为 device|usb|local）",
+            "type de wait-for inconnu : {0} (attendu : device|usb|local)",
+            "неизвестный тип wait-for: {0} (ожидается device|usb|local)",
+            "tipo de wait-for desconocido: {0} (esperado: device|usb|local)",
+            "نوع wait-for غير معروف: {0} (المتوقع: device|usb|local)",
+        ],
+    ),
 ];
 
 pub fn t(key: &str) -> &'static str {
@@ -398,11 +407,7 @@ mod tests {
 
     #[test]
     fn extract_language_anywhere() {
-        let rest = extract_from_args(vec![
-            "devices".into(),
-            "--language".into(),
-            "zh-CN".into(),
-        ]);
+        let rest = extract_from_args(vec!["devices".into(), "--language".into(), "zh-CN".into()]);
         assert_eq!(rest, vec!["devices".to_string()]);
         assert_eq!(lang(), Lang::ZhCn);
         set(Lang::En);

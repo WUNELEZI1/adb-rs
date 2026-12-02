@@ -85,7 +85,8 @@ pub fn parse_host(service: &str) -> Option<HostService> {
                 HostService::GetState(rest.to_string())
             } else if s == "adb-rs" {
                 HostService::Probe
-            } else if let Some(rest) = s.strip_prefix("serial:") {
+            } else {
+                let rest = s.strip_prefix("serial:")?;
                 // `host-serial:<serial>:<service>`. A TCP serial is itself
                 // `<ip>:<port>` and the service may contain ':' too (e.g.
                 // `shell:echo a:b`), so a blind split is wrong. Strategy:
@@ -117,8 +118,6 @@ pub fn parse_host(service: &str) -> Option<HostService> {
                     },
                     None => return None,
                 }
-            } else {
-                return None;
             }
         }
     })

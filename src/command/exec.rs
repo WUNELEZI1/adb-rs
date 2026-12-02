@@ -13,7 +13,7 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, command: Vec<Stri
     client
         .open_device_service(&exec_service(&command.join(" ")))
         .await?;
-    let stream = client.into_stream();
+    let stream = client.take_stream();
     let (mut cr, _cw) = stream.into_split();
     let mut stdout = tokio::io::stdout();
     let mut buf = [0u8; 8192];

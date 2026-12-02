@@ -61,7 +61,7 @@ impl DeviceManager {
         self.list()
             .await
             .into_iter()
-            .find(|d| d.state == DeviceState::Online && kind.map_or(true, |k| d.kind == k))
+            .find(|d| d.state == DeviceState::Online && kind.is_none_or(|k| d.kind == k))
             .map(|d| d.serial)
     }
 
@@ -174,11 +174,11 @@ impl DeviceManager {
                     .await
                     .get(&serial)
                     .map(|d| d.connection.clone());
-                if let Some(conn) = conn {
-                    if !conn.ping().await {
-                        warn!("USB device {serial} actor is dead; removing");
-                        self.inner.lock().await.remove(&serial);
-                    }
+                if let Some(conn) = conn
+                    && !conn.ping().await
+                {
+                    warn!("USB device {serial} actor is dead; removing");
+                    self.inner.lock().await.remove(&serial);
                 }
             }
         }

@@ -17,7 +17,7 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, mode: Option<&str
     };
     client.transport(&serial).await?;
     client.open_device_service(&format!("reboot:{arg}")).await?;
-    let mut stream = client.into_stream();
+    let mut stream = client.take_stream();
     let mut buf = [0u8; 256];
     let _ = stream.read(&mut buf).await;
     println!("reboot {arg} issued");

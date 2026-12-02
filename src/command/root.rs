@@ -11,7 +11,7 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, unroot: bool) -> 
     client.transport(&serial).await?;
     let service = if unroot { "unroot:" } else { "root:" };
     client.open_device_service(service).await?;
-    let mut stream = client.into_stream();
+    let mut stream = client.take_stream();
     let mut buf = [0u8; 256];
     let mut out = Vec::new();
     loop {

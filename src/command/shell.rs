@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
-use crate::protocol::shell_v2::{decode_frame, encode_message, shell_v2_service, ShellV2Id};
+use crate::protocol::shell_v2::{ShellV2Id, decode_frame, encode_message, shell_v2_service};
 
 pub async fn run(
     client: &mut AdbClient,
@@ -28,7 +28,7 @@ pub async fn run(
         shell_v2_service(&command.join(" "), term, cols, rows)
     };
     client.open_device_service(&service).await?;
-    let stream = client.into_stream();
+    let stream = client.take_stream();
     let (mut cr, mut cw) = stream.into_split();
 
     // If a PTY size was requested, tell the device up front via a v2
@@ -58,35 +58,30 @@ pub async fn run(
             };
             buf.extend_from_slice(&chunk[..n]);
             // Decode as many complete frames as are buffered.
-            loop {
-                match decode_frame(&buf) {
-                    Some((frame, consumed)) => {
-                        buf.drain(..consumed);
-                        match frame.id {
-                            ShellV2Id::Stdout => {
-                                if stdout.write_all(&frame.payload).await.is_err() {
-                                    return;
-                                }
-                                let _ = stdout.flush().await;
-                            }
-                            ShellV2Id::Stderr => {
-                                if stderr.write_all(&frame.payload).await.is_err() {
-                                    return;
-                                }
-                                let _ = stderr.flush().await;
-                            }
-                            ShellV2Id::Exit => {
-                                // AOSP sends exactly one byte. Keep draining frames
-                                // until the transport closes so trailing output is not lost.
-                                let code = frame.payload.first().copied().unwrap_or(255);
-                                *exit_code_r.lock().unwrap() = Some(i32::from(code));
-                            }
-                            // Stdin/CloseStdin/WindowSize are host→device only;
-                            // ignore anything unexpected.
-                            _ => {}
+            while let Some((frame, consumed)) = decode_frame(&buf) {
+                buf.drain(..consumed);
+                match frame.id {
+                    ShellV2Id::Stdout => {
+                        if stdout.write_all(&frame.payload).await.is_err() {
+                            return;
                         }
+                        let _ = stdout.flush().await;
                     }
-                    None => break,
+                    ShellV2Id::Stderr => {
+                        if stderr.write_all(&frame.payload).await.is_err() {
+                            return;
+                        }
+                        let _ = stderr.flush().await;
+                    }
+                    ShellV2Id::Exit => {
+                        // AOSP sends exactly one byte. Keep draining frames
+                        // until the transport closes so trailing output is not lost.
+                        let code = frame.payload.first().copied().unwrap_or(255);
+                        *exit_code_r.lock().unwrap() = Some(i32::from(code));
+                    }
+                    // Stdin/CloseStdin/WindowSize are host→device only;
+                    // ignore anything unexpected.
+                    _ => {}
                 }
             }
         }

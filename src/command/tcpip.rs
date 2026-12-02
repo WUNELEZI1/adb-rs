@@ -14,7 +14,7 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, port: u16) -> Res
     let serial = resolve_serial(client, serial).await?;
     client.transport(&serial).await?;
     client.open_device_service(&format!("tcpip:{port}")).await?;
-    let mut stream = client.into_stream();
+    let mut stream = client.take_stream();
     let mut buf = [0u8; 4096];
     let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf))
         .await

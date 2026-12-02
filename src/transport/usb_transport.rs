@@ -10,7 +10,6 @@
 //! `cocool97/adb_client` use), so we delegate the fragile parts to it and keep
 //! only the byte-stream bridge into the transport actor.
 
-#[cfg(windows)]
 mod imp {
     use anyhow::{Context as _, Result};
     use rusb::{
@@ -39,8 +38,10 @@ mod imp {
         pub(crate) bulk_in: u8,
         /// Bulk OUT endpoint address.
         pub(crate) bulk_out: u8,
-        /// Max packet size of the bulk endpoints (for ZLP handling).
+        /// Max packet size of the bulk-IN endpoint (for read buffer sizing).
         pub(crate) max_packet_size: usize,
+        /// Max packet size of the bulk-OUT endpoint (for ZLP handling).
+        pub(crate) bulk_out_mps: usize,
         pub serial: String,
         pub vendor_id: u16,
         pub product_id: u16,
@@ -92,7 +93,9 @@ mod imp {
                 Err(_) => continue,
             };
             // Locate the ADB interface and its bulk IN/OUT endpoints.
-            let Some((iface, bulk_in, bulk_out, mps)) = find_adb_interface(&device, &des) else {
+            let Some((iface, bulk_in, bulk_out, mps_in, mps_out)) =
+                find_adb_interface(&device, &des)
+            else {
                 continue;
             };
             // Open (without claiming) only to read the serial string. This does
@@ -106,7 +109,8 @@ mod imp {
                 iface,
                 bulk_in,
                 bulk_out,
-                max_packet_size: mps,
+                max_packet_size: mps_in,
+                bulk_out_mps: mps_out,
                 serial,
                 vendor_id: des.vendor_id(),
                 product_id: des.product_id(),
@@ -119,13 +123,18 @@ mod imp {
     }
 
     /// Walk the device's configurations/interfaces and return the first ADB
-    /// interface's `(iface, bulk_in, bulk_out, max_packet_size)`.
+    /// interface's `(iface, bulk_in, bulk_out, mps_in, mps_out)`.
     fn find_adb_interface(
         device: &Device<Context>,
         des: &DeviceDescriptor,
-    ) -> Option<(u8, u8, u8, usize)> {
+    ) -> Option<(u8, u8, u8, usize, usize)> {
         for n in 0..des.num_configurations() {
-            let config = device.config_descriptor(n).ok()?;
+            // A transient failure reading one configuration must not discard
+            // the whole device — try the remaining configurations instead.
+            let config = match device.config_descriptor(n) {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
             for interface in config.interfaces() {
                 for idesc in interface.descriptors() {
                     if idesc.class_code() == LIBUSB_CLASS_VENDOR_SPEC
@@ -134,19 +143,27 @@ mod imp {
                     {
                         let mut bulk_in = 0u8;
                         let mut bulk_out = 0u8;
-                        let mut mps = 0usize;
+                        let mut mps_in = 0usize;
+                        let mut mps_out = 0usize;
                         for ep in idesc.endpoint_descriptors() {
                             if ep.transfer_type() == TransferType::Bulk {
                                 if ep.direction() == Direction::In {
                                     bulk_in = ep.address();
-                                    mps = ep.max_packet_size() as usize;
+                                    mps_in = ep.max_packet_size() as usize;
                                 } else {
                                     bulk_out = ep.address();
+                                    mps_out = ep.max_packet_size() as usize;
                                 }
                             }
                         }
                         if bulk_in != 0 && bulk_out != 0 {
-                            return Some((idesc.interface_number(), bulk_in, bulk_out, mps));
+                            return Some((
+                                idesc.interface_number(),
+                                bulk_in,
+                                bulk_out,
+                                mps_in,
+                                mps_out.max(mps_in),
+                            ));
                         }
                     }
                 }
@@ -174,7 +191,7 @@ mod imp {
         let iface = dev.iface;
         let bulk_in = dev.bulk_in;
         let bulk_out = dev.bulk_out;
-        let max_packet = dev.max_packet_size;
+        let max_packet_out = dev.bulk_out_mps;
 
         // Open + claim on a blocking thread (libusb calls are synchronous).
         let shared = tokio::task::spawn_blocking(move || -> Result<Arc<RusbHandle>> {
@@ -200,7 +217,7 @@ mod imp {
         let reader_shared = shared.clone();
         std::thread::spawn(move || reader_loop(reader_shared, bulk_in, dev_tx));
         let writer_shared = shared.clone();
-        std::thread::spawn(move || writer_loop(writer_shared, bulk_out, max_packet, to_dev_rx));
+        std::thread::spawn(move || writer_loop(writer_shared, bulk_out, max_packet_out, to_dev_rx));
 
         let conn = spawn_connection(dev_rx, to_dev_tx, ADB_MAX_DATA_USB, auth)
             .await
@@ -269,14 +286,17 @@ mod imp {
                     let mut recovered = false;
                     while retries > 0 {
                         std::thread::sleep(NO_DEVICE_BACKOFF);
-                        match shared
-                            .handle
-                            .read_bulk(bulk_in, &mut buf, Duration::from_millis(1000))
-                        {
+                        match shared.handle.read_bulk(
+                            bulk_in,
+                            &mut buf,
+                            Duration::from_millis(1000),
+                        ) {
                             Ok(n) => {
                                 if n > 0 {
                                     total += n;
-                                    debug!("usb bulk-in recovered after transient gone: {n} bytes (total {total})");
+                                    debug!(
+                                        "usb bulk-in recovered after transient gone: {n} bytes (total {total})"
+                                    );
                                     if dev_tx.blocking_send(buf[..n].to_vec()).is_err() {
                                         return;
                                     }
@@ -309,7 +329,9 @@ mod imp {
                         }
                     }
                     if !recovered {
-                        debug!("usb bulk-in: device gone permanently after {NO_DEVICE_RETRIES} retries (total {total} bytes received before drop)");
+                        debug!(
+                            "usb bulk-in: device gone permanently after {NO_DEVICE_RETRIES} retries (total {total} bytes received before drop)"
+                        );
                         break;
                     }
                 }
@@ -328,7 +350,9 @@ mod imp {
                         stall_count = 0;
                         std::thread::sleep(STALL_RECOVER);
                     } else {
-                        debug!("usb bulk-in: stalled; re-submitting without clear (win {stall_count}/{STALL_CLEAR_THRESHOLD})");
+                        debug!(
+                            "usb bulk-in: stalled; re-submitting without clear (win {stall_count}/{STALL_CLEAR_THRESHOLD})"
+                        );
                         std::thread::sleep(Duration::from_millis(1));
                     }
                     continue;
@@ -382,7 +406,7 @@ mod imp {
                 handle.write_bulk(addr, &data[offset..end], Duration::from_millis(5000))?;
             offset += written;
         }
-        if len > 0 && len % mps == 0 {
+        if len > 0 && len.is_multiple_of(mps) {
             handle.write_bulk(addr, &[], Duration::from_millis(5000))?;
         }
         Ok(())
@@ -403,40 +427,4 @@ mod imp {
     }
 }
 
-#[cfg(windows)]
-pub use imp::{UsbDevice, connect_usb, enumerate_usb};
-
-/// Non-Windows stub (this project targets Windows; kept so the crate still
-/// compiles elsewhere).
-#[cfg(not(windows))]
-mod imp {
-    use anyhow::Result;
-    use std::sync::Arc;
-
-    use crate::auth::AuthKey;
-    use crate::transport::DeviceConnection;
-
-    pub struct UsbDevice {
-        pub iface: u8,
-        pub bulk_in: u8,
-        pub bulk_out: u8,
-        pub max_packet_size: usize,
-        pub serial: String,
-        pub vendor_id: u16,
-        pub product_id: u16,
-    }
-
-    pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
-        Ok(Vec::new())
-    }
-
-    pub async fn connect_usb(
-        _dev: &UsbDevice,
-        _auth: Arc<AuthKey>,
-    ) -> Result<(DeviceConnection, String)> {
-        anyhow::bail!("USB transport is only supported on Windows")
-    }
-}
-
-#[cfg(not(windows))]
 pub use imp::{UsbDevice, connect_usb, enumerate_usb};
