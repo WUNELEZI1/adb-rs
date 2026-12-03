@@ -7,11 +7,11 @@ use sha1::Sha1;
 use crate::auth::AuthKey;
 
 /// Sign a token (SHA1 + PKCS#1 v1.5) using the persisted key.
-pub fn sign(key: &AuthKey, token: &[u8]) -> anyhow::Result<Vec<u8>> {
+pub fn sign(key: &AuthKey, token: &[u8]) -> crate::error::Result<Vec<u8>> {
     let signing_key = SigningKey::<Sha1>::from(key.private.clone());
     let sig = signing_key
         .try_sign_with_rng(&mut rand::rng(), token)
-        .map_err(|e| anyhow::anyhow!("token sign failed: {e}"))?;
+        .map_err(|e| crate::anyhow!("token sign failed: {e}"))?;
     Ok(sig.to_vec())
 }
 

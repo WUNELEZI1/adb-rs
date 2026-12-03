@@ -8,7 +8,7 @@
 //! A legacy hex-component format (`n=/e=/d=/p=/q=`) from earlier adb-rs builds
 //! is still accepted on load so an existing on-disk key keeps working.
 
-use anyhow::{Context, Result};
+use crate::error::{Context, Result};
 use crypto_bigint::BoxedUint;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::SigningKey;
@@ -141,7 +141,7 @@ fn android_pubkey_encode(public: &RsaPublicKey) -> Result<Vec<u8>> {
     let n = public.n().as_ref();
     let n_le = n.to_le_bytes();
     if n_le.len() != MODULUS_BYTES {
-        anyhow::bail!(
+        crate::bail!(
             "ADB authentication requires a 2048-bit RSA key (modulus is {} bytes)",
             n_le.len()
         );
@@ -161,12 +161,12 @@ fn android_pubkey_encode(public: &RsaPublicKey) -> Result<Vec<u8>> {
     let r_squared = BoxedUint::one_with_precision(MODULUS_BITS * 2 + 1).shl(MODULUS_BITS * 2);
     let rr = r_squared.rem_vartime(public.n()).to_le_bytes();
     if rr.len() != MODULUS_BYTES {
-        anyhow::bail!("failed to encode Montgomery R^2 for ADB public key");
+        crate::bail!("failed to encode Montgomery R^2 for ADB public key");
     }
 
     let e_bytes = public.e().to_be_bytes_trimmed_vartime();
     if e_bytes.is_empty() || e_bytes.len() > 4 {
-        anyhow::bail!("ADB RSA public exponent does not fit in u32");
+        crate::bail!("ADB RSA public exponent does not fit in u32");
     }
     let exponent = e_bytes
         .iter()
@@ -227,7 +227,9 @@ fn parse_legacy_hex(text: &str) -> Result<RsaPrivateKey> {
     }
     let get = |k: &str| -> Result<BoxedUint> {
         let v = fields.get(k).context(format!("missing key field {k}"))?;
-        Ok(BoxedUint::from_be_slice_vartime(&hex::decode(v)?))
+        Ok(BoxedUint::from_be_slice_vartime(
+            &crate::utils::hex::decode(v)?,
+        ))
     };
     let n = get("n")?;
     let e = get("e")?;

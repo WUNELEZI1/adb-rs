@@ -1,6 +1,6 @@
 //! `adb root` / `adb unroot`
 
-use anyhow::Result;
+use crate::error::Result;
 use tokio::io::AsyncReadExt;
 
 use crate::client::AdbClient;

@@ -1,6 +1,6 @@
 //! TCP device transport: bridges a `tokio::net::TcpStream` into the multiplexer.
 
-use anyhow::{Context, Result};
+use crate::error::{Context, Result};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

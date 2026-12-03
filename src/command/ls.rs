@@ -1,7 +1,7 @@
 //! `adb-rs ls [-l] [-R] <remote>` — list a device directory via the `sync:`
 //! LIST protocol.
 
-use anyhow::Result;
+use crate::error::Result;
 
 use crate::client::AdbClient;
 use crate::command::resolve_serial;

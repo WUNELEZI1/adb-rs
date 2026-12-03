@@ -19,7 +19,7 @@ pub mod shell;
 pub mod tcpip;
 pub mod wait_for_device;
 
-use anyhow::Result;
+use crate::error::Result;
 
 use crate::client::AdbClient;
 
@@ -36,8 +36,8 @@ pub async fn resolve_serial(client: &mut AdbClient, specified: Option<&str>) -> 
         .filter_map(|l| l.split('\t').next().map(|s| s.to_string()))
         .collect();
     match online.len() {
-        0 => anyhow::bail!("no devices/emulators found"),
+        0 => crate::bail!("no devices/emulators found"),
         1 => Ok(online[0].clone()),
-        _ => anyhow::bail!("multiple devices; please specify -s <serial>"),
+        _ => crate::bail!("multiple devices; please specify -s <serial>"),
     }
 }

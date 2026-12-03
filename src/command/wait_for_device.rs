@@ -7,7 +7,7 @@
 //! format. Falls back to `host:devices` + serial heuristics only if the long
 //! service is unavailable (e.g. a foreign daemon).
 
-use anyhow::Result;
+use crate::error::Result;
 use std::time::Duration;
 
 use crate::client::AdbClient;
@@ -26,7 +26,7 @@ pub async fn run(client: &mut AdbClient, kind: WaitKind, timeout: Option<Duratio
         if let Some(d) = deadline
             && tokio::time::Instant::now() >= d
         {
-            anyhow::bail!("timeout waiting for device");
+            crate::bail!("timeout waiting for device");
         }
         let hit = match client.host_command("host:devices-l").await {
             Ok(data) => {

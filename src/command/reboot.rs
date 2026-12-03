@@ -1,6 +1,6 @@
 //! `adb reboot [bootloader|recovery|fastboot]`
 
-use anyhow::Result;
+use crate::error::Result;
 use tokio::io::AsyncReadExt;
 
 use crate::client::AdbClient;
@@ -12,7 +12,7 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, mode: Option<&str
         Some("bootloader") => "bootloader",
         Some("recovery") => "recovery",
         Some("fastboot") => "fastboot",
-        Some(other) => anyhow::bail!("unknown reboot target: {other}"),
+        Some(other) => crate::bail!("unknown reboot target: {other}"),
         None => "",
     };
     client.transport(&serial).await?;

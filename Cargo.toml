@@ -11,15 +11,9 @@ name = "adb-rs"
 path = "src/main.rs"
 
 [dependencies]
-# Async runtime
+# Async runtime（阶段 3 将移除，当前仍在迁移中）
 tokio = { version = "1", features = ["full"] }
-# Command-line parsing
-clap = { version = "4.5", features = ["derive"] }
-# Error handling
-anyhow = "1.0"
-# Logging
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
 # RSA authentication. Pinned to the 0.10.0 release candidate (latest line; no
 # stable 0.10 yet). Default features (`std` + `encoding`) bring in pkcs1/pkcs8/
 # spki for DER support. SHA1 signing does NOT need an rsa feature: `SigningKey`
@@ -36,7 +30,5 @@ crypto-bigint = "0.7"
 # SHA1 (ADB RSA auth token signing). 0.11 is stable; `oid` feature is default-on,
 # which `rsa::pkcs1v15::SigningKey<Sha1>` requires for its `AssociatedOid` bound.
 sha1 = "0.11"
-# Hex encoding
-hex = "0.4"
 # RNG (RSA key generation / signature blinding). 0.10 is stable.
 rand = "0.10"

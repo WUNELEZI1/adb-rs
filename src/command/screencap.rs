@@ -2,7 +2,7 @@
 //! `exec:screencap -p` and write the raw PNG bytes to a local file (default
 //! `screencap-<unix-ts>.png`).
 
-use anyhow::{Context, Result};
+use crate::error::{Context, Result};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

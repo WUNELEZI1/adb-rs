@@ -5,13 +5,13 @@
 //! the auth challenge with the token from `~/.emulator_console_auth_token`, send
 //! the command, and print the console's reply — mirroring `adb emu`.
 
-use anyhow::{Context, Result};
+use crate::error::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
 pub async fn run(command: &[String]) -> Result<()> {
     if command.is_empty() {
-        anyhow::bail!("usage: adb-rs emu <command> [args...]");
+        crate::bail!("usage: adb-rs emu <command> [args...]");
     }
     let port = std::env::var("ANDROID_EMULATOR_CONSOLE_PORT")
         .ok()

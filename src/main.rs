@@ -5,6 +5,9 @@
 #![allow(dead_code)]
 
 mod auth;
+mod error;
+#[macro_use]
+mod log;
 mod client;
 mod command;
 mod device;
@@ -18,141 +21,307 @@ mod winapi;
 
 use std::sync::Arc;
 
-use anyhow::Result;
-use clap::{Parser, Subcommand};
+use crate::error::Result;
 use tokio::sync::Notify;
-use tracing_subscriber::EnvFilter;
 
 use crate::auth::AuthKey;
 use crate::device::DeviceManager;
 use crate::utils::adb_key_path;
 
-#[derive(Parser)]
-#[command(name = "adb-rs", version, about = "Pure-Rust ADB client & server")]
-struct Cli {
-    /// Target device serial (equivalent to `adb -s <serial>`).
-    #[arg(short = 's', long, global = true)]
+/// Parsed command line (hand-written parser; no clap dependency).
+pub struct Cli {
     serial: Option<String>,
-
-    /// Enable verbose debug logging: USB enumeration, the transport handshake,
-    /// and every bulk transfer. This is the same detail previously only
-    /// reachable via the `RUST_LOG=debug` environment variable, exposed here as
-    /// a flag for convenience. The verbosity is also forwarded to the server
-    /// child process (spawned by the client) via `RUST_LOG` so the device-side
-    /// logs are visible too.
-    #[arg(long, global = true)]
     debug: bool,
-
-    #[command(subcommand)]
     command: Commands,
 }
 
-#[derive(Subcommand)]
-enum Commands {
-    /// List connected devices.
+/// Every subcommand supported by the CLI.
+pub enum Commands {
     Devices,
-    /// Connect to a TCP device (host:port).
-    Connect { target: String },
-    /// Disconnect a TCP device (host:port) or all.
-    Disconnect { target: Option<String> },
-    /// Run a shell command on the device (or an interactive shell).
+    Connect {
+        target: String,
+    },
+    Disconnect {
+        target: Option<String>,
+    },
     Shell {
-        /// Terminal type to request (e.g. xterm, vt100).
-        #[arg(long)]
         term: Option<String>,
-        /// PTY width in columns.
-        #[arg(long)]
         cols: Option<u16>,
-        /// PTY height in rows.
-        #[arg(long)]
         rows: Option<u16>,
         command: Vec<String>,
     },
-    /// Push a local file to the device.
-    Push { local: String, remote: String },
-    /// Pull a file from the device.
-    Pull { remote: String, local: String },
-    /// Install an APK.
-    Install { apk: String },
-    /// Reboot the device.
-    Reboot { mode: Option<String> },
-    /// Stream device logcat.
+    Push {
+        local: String,
+        remote: String,
+    },
+    Pull {
+        remote: String,
+        local: String,
+    },
+    Install {
+        apk: String,
+    },
+    Reboot {
+        mode: Option<String>,
+    },
     Logcat,
-    /// List a device directory (via the sync LIST protocol).
     Ls {
-        /// Long format: mode, size, mtime.
-        #[arg(long)]
         long: bool,
-        /// Recurse into subdirectories.
-        #[arg(short = 'R')]
         recursive: bool,
         remote: String,
     },
-    /// Wait until a device matching KIND is online (device|usb|local).
     WaitForDevice {
-        #[arg(value_name = "KIND", default_value = "device")]
         kind: String,
-        /// Give up after this many seconds.
-        #[arg(long)]
         timeout: Option<u64>,
     },
-    /// Capture the device screen to a PNG file.
-    Screencap { output: Option<String> },
-    /// Send a command to the emulator console.
-    Emu { command: Vec<String> },
-    /// List debuggable Java process ids.
+    Screencap {
+        output: Option<String>,
+    },
+    Emu {
+        command: Vec<String>,
+    },
     Jdwp,
-    /// Restart adbd listening on TCP on <port>.
-    Tcpip { port: u16 },
-    /// Device-side port forwarding (inverse of forward).
+    Tcpip {
+        port: u16,
+    },
     Reverse {
-        /// List current reverse forwards.
-        #[arg(long)]
         list: bool,
-        /// Remove a reverse forward by device-side spec (tcp:PORT).
-        #[arg(long, value_name = "LOCAL")]
         remove: Option<String>,
-        /// Remove all reverse forwards.
-        #[arg(long)]
         remove_all: bool,
-        /// Do not fail if the device-side port is already bound.
-        #[arg(long)]
         no_rebind: bool,
-        /// Device-side and host-side specs: tcp:PORT tcp:PORT.
         specs: Vec<String>,
     },
-    /// Forward a local TCP port to a device port.
     Forward {
-        /// List current forwards.
-        #[arg(long)]
         list: bool,
-        /// Remove a forward by local spec (tcp:PORT).
-        #[arg(long, value_name = "LOCAL")]
         remove: Option<String>,
-        /// Remove all forwards.
-        #[arg(long)]
         remove_all: bool,
-        /// Do not fail if the local port is already bound.
-        #[arg(long)]
         no_rebind: bool,
-        /// Local and remote specs: tcp:PORT tcp:PORT.
         specs: Vec<String>,
     },
-    /// Restart adbd as root.
     Root,
-    /// Restart adbd, dropping root privileges.
     Unroot,
-    /// Run a command and stream raw binary output.
-    ExecOut { command: Vec<String> },
-    /// Stop the adb-rs server.
+    ExecOut {
+        command: Vec<String>,
+    },
     KillServer,
-    /// (Internal) Run the adb-rs server. Not intended for direct use.
-    #[command(hide = true)]
+    /// (Internal) Run the adb-rs server.
     Server,
-    /// (Internal) Connect to the first ADB USB device and run the transport
-    /// handshake in-process (no TCP server). Diagnostic only.
-    #[command(hide = true)]
+    /// (Internal) Handshake with the first USB device in-process (diagnostic).
     UsbTest,
+}
+
+/// Options that consume the following token as their value.
+const VALUE_OPTIONS: &[&str] = &["--term", "--cols", "--rows", "--timeout", "--remove"];
+
+struct SubArgs {
+    positional: Vec<String>,
+    options: Vec<(String, Option<String>)>,
+}
+
+impl SubArgs {
+    fn has(&self, names: &[&str]) -> bool {
+        self.options
+            .iter()
+            .any(|(k, _)| names.contains(&k.as_str()))
+    }
+
+    fn value(&self, names: &[&str]) -> Option<String> {
+        self.options
+            .iter()
+            .find(|(k, _)| names.contains(&k.as_str()))
+            .and_then(|(_, v)| v.clone())
+    }
+}
+
+/// Split a subcommand's arguments. Option parsing stops at the first positional
+/// token so that `shell ls -l` passes `-l` through to the device untouched.
+fn split_sub_args(rest: &[String]) -> SubArgs {
+    let mut out = SubArgs {
+        positional: Vec::new(),
+        options: Vec::new(),
+    };
+    let mut i = 0;
+    let mut passthrough = false;
+    while i < rest.len() {
+        let a = &rest[i];
+        if !passthrough && a == "--" {
+            passthrough = true;
+            i += 1;
+            continue;
+        }
+        if !passthrough && a.starts_with("--") {
+            if let Some((k, v)) = a.split_once('=') {
+                out.options.push((k.to_string(), Some(v.to_string())));
+            } else if VALUE_OPTIONS.contains(&a.as_str()) {
+                let v = rest.get(i + 1).cloned();
+                out.options.push((a.clone(), v));
+                i += 1;
+            } else {
+                out.options.push((a.clone(), None));
+            }
+            i += 1;
+            continue;
+        }
+        if !passthrough && a.starts_with('-') && a.len() > 1 && a != "-" {
+            out.options.push((a.clone(), None));
+            i += 1;
+            continue;
+        }
+        passthrough = true;
+        out.positional.push(a.clone());
+        i += 1;
+    }
+    out
+}
+
+fn need(args: &SubArgs, idx: usize, name: &str, usage: &str) -> Result<String> {
+    args.positional
+        .get(idx)
+        .cloned()
+        .ok_or_else(|| crate::anyhow!("{}", i18n::tr("missing_arg", &[usage, name])))
+}
+
+fn opt_u16(args: &SubArgs, name: &str) -> Result<Option<u16>> {
+    match args.value(&[name]) {
+        None => Ok(None),
+        Some(v) => v
+            .parse::<u16>()
+            .map(Some)
+            .map_err(|_| crate::anyhow!("invalid value for {name}: {v}")),
+    }
+}
+
+fn parse_cli(raw: &[String]) -> Result<Cli> {
+    let mut serial: Option<String> = None;
+    let mut debug = false;
+    let mut rest: Vec<String> = Vec::new();
+
+    let mut i = 1;
+    while i < raw.len() {
+        let a = &raw[i];
+        match a.as_str() {
+            "-s" | "--serial" => {
+                serial = raw.get(i + 1).cloned();
+                i += 2;
+                continue;
+            }
+            "--debug" | "-d" => {
+                debug = true;
+                i += 1;
+                continue;
+            }
+            "-v" | "--version" => {
+                println!("adb-rs {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+        if let Some(v) = a.strip_prefix("--serial=") {
+            serial = Some(v.to_string());
+            i += 1;
+            continue;
+        }
+        rest.push(a.clone());
+        i += 1;
+    }
+
+    let Some(name) = rest.first().cloned() else {
+        print!("{}", i18n::help());
+        std::process::exit(0);
+    };
+    let args = split_sub_args(&rest[1..]);
+    let p = &args.positional;
+
+    let command = match name.as_str() {
+        "devices" | "device" => Commands::Devices,
+        "connect" => Commands::Connect {
+            target: need(&args, 0, "host:port", "connect")?,
+        },
+        "disconnect" => Commands::Disconnect {
+            target: p.first().cloned(),
+        },
+        "shell" => Commands::Shell {
+            term: args.value(&["--term"]),
+            cols: opt_u16(&args, "--cols")?,
+            rows: opt_u16(&args, "--rows")?,
+            command: p.clone(),
+        },
+        "push" => Commands::Push {
+            local: need(&args, 0, "local", "push")?,
+            remote: need(&args, 1, "remote", "push")?,
+        },
+        "pull" => Commands::Pull {
+            remote: need(&args, 0, "remote", "pull")?,
+            local: need(&args, 1, "local", "pull")?,
+        },
+        "install" => Commands::Install {
+            apk: need(&args, 0, "apk", "install")?,
+        },
+        "reboot" => Commands::Reboot {
+            mode: p.first().cloned(),
+        },
+        "logcat" => Commands::Logcat,
+        "ls" => Commands::Ls {
+            long: args.has(&["--long", "-l"]),
+            recursive: args.has(&["-R", "--recursive"]),
+            remote: need(&args, 0, "remote", "ls")?,
+        },
+        "wait-for-device" | "wait-for-any-device" => Commands::WaitForDevice {
+            kind: p.first().cloned().unwrap_or_else(|| "device".to_string()),
+            timeout: match args.value(&["--timeout"]) {
+                None => None,
+                Some(v) => Some(
+                    v.parse::<u64>()
+                        .map_err(|_| crate::anyhow!("invalid --timeout: {v}"))?,
+                ),
+            },
+        },
+        "screencap" => Commands::Screencap {
+            output: p.first().cloned(),
+        },
+        "emu" => Commands::Emu { command: p.clone() },
+        "jdwp" => Commands::Jdwp,
+        "tcpip" => Commands::Tcpip {
+            port: need(&args, 0, "port", "tcpip")?
+                .parse::<u16>()
+                .map_err(|_| crate::anyhow!("invalid port"))?,
+        },
+        "reverse" => Commands::Reverse {
+            list: args.has(&["--list", "-l"]),
+            remove: args.value(&["--remove"]),
+            remove_all: args.has(&["--remove-all"]),
+            no_rebind: args.has(&["--no-rebind"]),
+            specs: p.clone(),
+        },
+        "forward" => Commands::Forward {
+            list: args.has(&["--list", "-l"]),
+            remove: args.value(&["--remove"]),
+            remove_all: args.has(&["--remove-all"]),
+            no_rebind: args.has(&["--no-rebind"]),
+            specs: p.clone(),
+        },
+        "root" => Commands::Root,
+        "unroot" => Commands::Unroot,
+        "exec-out" => Commands::ExecOut { command: p.clone() },
+        "kill-server" => Commands::KillServer,
+        "server" => Commands::Server,
+        "usb-test" => Commands::UsbTest,
+        "help" => {
+            print!("{}", i18n::help());
+            std::process::exit(0);
+        }
+        other => {
+            eprintln!("adb: unknown command {other}");
+            print!("{}", i18n::help());
+            std::process::exit(1);
+        }
+    };
+
+    Ok(Cli {
+        serial,
+        debug,
+        command,
+    })
 }
 
 #[tokio::main]
@@ -172,18 +341,13 @@ async fn main() -> Result<()> {
     if raw.is_empty() {
         raw.push("adb-rs".to_string());
     }
-    let cli = Cli::parse_from(raw);
+    let cli = parse_cli(&raw)?;
 
     // `--debug` enables verbose logging for our own crate. We also export
     // `RUST_LOG` so the server child process spawned by `AdbClient` inherits
     // the same verbosity (the server runs in a separate process and would
     // otherwise stay at the default `info` level).
-    let env_filter = if cli.debug {
-        EnvFilter::new("adb_rs=debug")
-    } else {
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
-    };
-    tracing_subscriber::fmt().with_env_filter(env_filter).init();
+    crate::log::init(cli.debug);
 
     match cli.command {
         Commands::Server => {
@@ -193,18 +357,18 @@ async fn main() -> Result<()> {
             let server_shutdown = shutdown.clone();
             let server = tokio::spawn(async move {
                 if let Err(e) = server::run_server(manager, server_shutdown).await {
-                    tracing::error!("server error: {e:#}");
+                    crate::error!("server error: {e:#}");
                 }
             });
             // Exit on either Ctrl-C or a `kill-server` request.
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {
-                    tracing::info!("ctrl-c received, shutting down");
+                    crate::info!("ctrl-c received, shutting down");
                     // Wake the monitor loop and the accept loop so they exit.
                     shutdown.notify_waiters();
                 }
                 _ = shutdown.notified() => {
-                    tracing::info!("kill-server received, shutting down");
+                    crate::info!("kill-server received, shutting down");
                 }
             }
             server.abort();
@@ -217,22 +381,22 @@ async fn main() -> Result<()> {
                 if !devices.is_empty() {
                     break;
                 }
-                tracing::warn!(
+                crate::warn!(
                     "enumerate returned 0 ADB nodes (attempt {attempt}); retrying in 300ms"
                 );
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             }
             if devices.is_empty() {
-                tracing::error!("no ADB USB devices found after retries");
+                crate::error!("no ADB USB devices found after retries");
                 return Ok(());
             }
-            tracing::info!(
+            crate::info!(
                 "found {} ADB USB device(s); trying each until one handshakes",
                 devices.len()
             );
             let mut connected = None;
             for dev in &devices {
-                tracing::info!(
+                crate::info!(
                     "trying vid={:04x} pid={:04x}",
                     dev.vendor_id,
                     dev.product_id
@@ -250,29 +414,29 @@ async fn main() -> Result<()> {
                         .await
                         {
                             Ok(()) => {
-                                tracing::info!("handshake complete on serial={serial}");
+                                crate::info!("handshake complete on serial={serial}");
                                 connected = Some((conn, serial));
                                 break;
                             }
                             Err(_) => {
-                                tracing::warn!(
+                                crate::warn!(
                                     "handshake did not complete on this interface; trying next"
                                 );
                                 drop(conn);
                             }
                         }
                     }
-                    Err(e) => tracing::warn!("connect failed: {e:#}"),
+                    Err(e) => crate::warn!("connect failed: {e:#}"),
                 }
             }
             let (conn, _serial) = match connected {
                 Some(x) => x,
                 None => {
-                    tracing::error!("no ADB USB device completed the handshake");
+                    crate::error!("no ADB USB device completed the handshake");
                     return Ok(());
                 }
             };
-            tracing::info!("running `echo handshake-ok` via shell");
+            crate::info!("running `echo handshake-ok` via shell");
             match conn.open_stream("shell:echo handshake-ok").await {
                 Ok(mut stream) => {
                     let mut buf = Vec::new();
@@ -283,17 +447,17 @@ async fn main() -> Result<()> {
                             Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
                             Ok(None) => break,
                             Err(_) => {
-                                tracing::warn!("shell read timed out");
+                                crate::warn!("shell read timed out");
                                 break;
                             }
                         }
                     }
-                    tracing::info!(
+                    crate::info!(
                         "shell output: {:?}",
                         String::from_utf8_lossy(&buf).trim_end()
                     );
                 }
-                Err(e) => tracing::error!("open_stream failed: {e:#}"),
+                Err(e) => crate::error!("open_stream failed: {e:#}"),
             }
             drop(conn);
         }
@@ -358,7 +522,7 @@ async fn main() -> Result<()> {
                         "usb" => command::wait_for_device::WaitKind::Usb,
                         "local" => command::wait_for_device::WaitKind::Local,
                         other => {
-                            anyhow::bail!("{}", i18n::tr("wait_kind_unknown", &[other]))
+                            crate::bail!("{}", i18n::tr("wait_kind_unknown", &[other]))
                         }
                     };
                     let t = timeout.map(std::time::Duration::from_secs);
@@ -389,7 +553,7 @@ async fn main() -> Result<()> {
                         ReverseArgs::RemoveAll
                     } else {
                         if specs.len() != 2 {
-                            anyhow::bail!("{}", i18n::t("usage_reverse"));
+                            crate::bail!("{}", i18n::t("usage_reverse"));
                         }
                         ReverseArgs::Forward {
                             local: specs[0].clone(),
@@ -415,7 +579,7 @@ async fn main() -> Result<()> {
                         ForwardArgs::RemoveAll
                     } else {
                         if specs.len() != 2 {
-                            anyhow::bail!("{}", i18n::t("usage_forward"));
+                            crate::bail!("{}", i18n::t("usage_forward"));
                         }
                         ForwardArgs::Forward {
                             local: specs[0].clone(),

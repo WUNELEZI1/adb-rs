@@ -10,9 +10,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use crate::error::Result;
 use tokio::sync::{Mutex, Notify};
-use tracing::{info, warn};
 
 use crate::auth::AuthKey;
 use crate::device::state::{ConnectionKind, DeviceState};
@@ -95,7 +94,7 @@ impl DeviceManager {
     pub async fn connect_tcp(&self, addr: SocketAddr) -> Result<()> {
         let serial = format!("{}:{}", addr.ip(), addr.port());
         if self.inner.lock().await.contains_key(&serial) {
-            anyhow::bail!("already connected to {serial}");
+            crate::bail!("already connected to {serial}");
         }
         let conn = connect_tcp(addr, self.auth.clone()).await?;
         self.wait_ready(conn.clone(), &serial).await?;
@@ -258,7 +257,7 @@ impl DeviceManager {
             Err(_) => {
                 warn!("device {serial} did not complete handshake in time");
                 self.inner.lock().await.remove(serial);
-                anyhow::bail!("device {serial} handshake timeout")
+                crate::bail!("device {serial} handshake timeout")
             }
         }
     }

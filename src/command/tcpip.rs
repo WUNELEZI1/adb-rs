@@ -3,7 +3,7 @@
 //! Opens the `tcpip:<port>` device service and prints adbd's reply (e.g.
 //! `restarting in TCP mode port: 5555`).
 
-use anyhow::Result;
+use crate::error::Result;
 use std::io::Write;
 use tokio::io::AsyncReadExt;
 

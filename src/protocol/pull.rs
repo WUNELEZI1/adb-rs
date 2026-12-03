@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use crate::error::Result;
 use tokio::fs::File;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
@@ -34,9 +34,9 @@ pub async fn pull_file<S: AsyncRead + AsyncWrite + Unpin>(
             b"DONE" => break,
             b"FAIL" => {
                 let msg = sync_read_exact(stream, len as usize).await?;
-                anyhow::bail!("adb pull failed: {}", String::from_utf8_lossy(&msg));
+                crate::bail!("adb pull failed: {}", String::from_utf8_lossy(&msg));
             }
-            _ => anyhow::bail!("unexpected sync id"),
+            _ => crate::bail!("unexpected sync id"),
         }
     }
     Ok(())

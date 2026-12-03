@@ -3,11 +3,10 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use anyhow::{Context, Result};
+use crate::error::{Context, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
-use tracing::{debug, warn};
 
 use crate::device::DeviceManager;
 use crate::device::state::ConnectionKind;

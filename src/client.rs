@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use crate::error::{Context, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -63,7 +63,7 @@ impl AdbClient {
                     }
                 }
                 connected.ok_or_else(|| {
-                    anyhow::anyhow!(
+                    crate::anyhow!(
                         "failed to start/connect adb server: {}",
                         last.map(|e| e.to_string()).unwrap_or_default()
                     )
@@ -101,13 +101,13 @@ impl AdbClient {
             let hint = "adb kill-server 或 taskkill /F /IM adb.exe";
             #[cfg(not(windows))]
             let hint = "adb kill-server 或 pkill -f 'adb.*server'";
-            anyhow::bail!(
+            crate::bail!(
                 "adb-rs server is not running — another adb daemon (adb.exe) is \
                  occupying port 5037. Stop it first (e.g. {hint}) so adb-rs can \
                  start its own server."
             )
         } else {
-            anyhow::bail!("unexpected response from the daemon on port 5037")
+            crate::bail!("unexpected response from the daemon on port 5037")
         }
     }
 
@@ -118,7 +118,7 @@ impl AdbClient {
         stream.flush().await?;
         let (ok, data) = read_status(stream).await?;
         if !ok {
-            anyhow::bail!("adb: {}", String::from_utf8_lossy(&data));
+            crate::bail!("adb: {}", String::from_utf8_lossy(&data));
         }
         Ok(data)
     }
@@ -140,9 +140,9 @@ impl AdbClient {
             Ok(())
         } else if &s == b"FAIL" {
             let msg = read_local_message(stream).await?;
-            anyhow::bail!("adb: {}", String::from_utf8_lossy(&msg))
+            crate::bail!("adb: {}", String::from_utf8_lossy(&msg))
         } else {
-            anyhow::bail!("adb: bad status from server")
+            crate::bail!("adb: bad status from server")
         }
     }
 
@@ -175,6 +175,6 @@ async fn read_status(stream: &mut TcpStream) -> Result<(bool, Vec<u8>)> {
         let data = read_local_message(stream).await?;
         Ok((false, data))
     } else {
-        anyhow::bail!("adb: bad status {:?}", s)
+        crate::bail!("adb: bad status {:?}", s)
     }
 }

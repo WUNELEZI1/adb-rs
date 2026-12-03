@@ -12,7 +12,7 @@
 //! The forward form keeps the connection open like a tunnel: dropping the
 //! stream would tear down the device listener, so it runs until Ctrl-C / EOF.
 
-use anyhow::Result;
+use crate::error::Result;
 use std::io::Write;
 use tokio::io::AsyncReadExt;
 

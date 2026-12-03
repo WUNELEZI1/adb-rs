@@ -10,11 +10,10 @@
 
 #[cfg(windows)]
 mod imp {
-    use anyhow::{Context as _, Result, bail};
+    use crate::error::{Context as _, Result};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::sync::mpsc;
-    use tracing::{debug, warn};
 
     use crate::auth::AuthKey;
     use crate::transport::{ADB_MAX_DATA_USB, DeviceConnection, spawn_connection};
@@ -106,7 +105,7 @@ mod imp {
     pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
         let devices = tokio::task::spawn_blocking(enumerate_usb_sync)
             .await
-            .map_err(|e| anyhow::anyhow!("USB enumeration task failed: {e}"))?;
+            .map_err(|e| crate::anyhow!("USB enumeration task failed: {e}"))?;
         Ok(devices)
     }
 
@@ -386,7 +385,7 @@ mod imp {
             }))
         })
         .await
-        .map_err(|e| anyhow::anyhow!("USB open task failed: {e}"))??;
+        .map_err(|e| crate::anyhow!("USB open task failed: {e}"))??;
 
         let (dev_tx, dev_rx) = mpsc::channel::<Vec<u8>>(1024);
         let (to_dev_tx, to_dev_rx) = mpsc::channel::<Vec<u8>>(1024);
@@ -560,7 +559,7 @@ mod imp {
     //! empty and connecting reports a clear error, so protocol/i18n unit tests
     //! still run on a Linux dev box.
 
-    use anyhow::{Result, bail};
+    use crate::error::Result;
     use std::sync::Arc;
 
     use crate::auth::AuthKey;

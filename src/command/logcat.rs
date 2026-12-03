@@ -1,6 +1,6 @@
 //! `adb logcat` — stream device logs until interrupted.
 
-use anyhow::Result;
+use crate::error::Result;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::client::AdbClient;

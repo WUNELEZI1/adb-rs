@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
-use tracing::{error, info};
 
 use crate::device::DeviceManager;
 use crate::server::ADB_SERVER_PORT;
@@ -14,7 +13,7 @@ use crate::server::dispatcher;
 ///
 /// `shutdown` is shared with the caller so that `kill-server` can also stop the
 /// top-level task (otherwise the process would keep running, waiting for ^C).
-pub async fn run_server(manager: DeviceManager, shutdown: Arc<Notify>) -> anyhow::Result<()> {
+pub async fn run_server(manager: DeviceManager, shutdown: Arc<Notify>) -> crate::error::Result<()> {
     // Start USB hotplug monitoring (shares the shutdown signal so a Ctrl-C or
     // `kill-server` also stops the background refresh loop).
     manager.start_monitor(shutdown.clone());

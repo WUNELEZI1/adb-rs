@@ -1,6 +1,6 @@
 //! USB device discovery (thin wrapper over the transport-layer enumerator).
 
-use anyhow::Result;
+use crate::error::Result;
 use std::sync::Arc;
 
 use crate::auth::AuthKey;

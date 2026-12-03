@@ -1,6 +1,6 @@
 //! `adb exec-out <command>` — run a command and stream raw binary output.
 
-use anyhow::Result;
+use crate::error::Result;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::client::AdbClient;

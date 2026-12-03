@@ -4,7 +4,7 @@
 //! adbd streams the pids of debuggable processes (one per line, continuously
 //! updated). We print whatever arrives until the link closes.
 
-use anyhow::Result;
+use crate::error::Result;
 use tokio::io::AsyncReadExt;
 
 use crate::client::AdbClient;

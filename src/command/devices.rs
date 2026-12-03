@@ -1,6 +1,6 @@
 //! `adb devices`
 
-use anyhow::Result;
+use crate::error::Result;
 
 use crate::client::AdbClient;
 

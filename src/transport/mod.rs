@@ -8,13 +8,12 @@
 
 pub mod usb_transport;
 
-use anyhow::{Context, Result};
+use crate::error::{Context, Result};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, oneshot};
-use tracing::{debug, info, warn};
 
 use crate::auth::AuthKey;
 use crate::utils::host_tag;
@@ -421,16 +420,16 @@ impl Actor {
             let recv = tokio::time::timeout(timeout, self.raw_rx.recv());
             let bytes = match recv.await {
                 Ok(Some(b)) => b,
-                Ok(None) => return Err(anyhow::anyhow!("device link closed during handshake")),
+                Ok(None) => return Err(crate::anyhow!("device link closed during handshake")),
                 Err(_) if self.awaiting_confirm => {
-                    return Err(anyhow::anyhow!(
+                    return Err(crate::anyhow!(
                         "device handshake timed out while waiting for on-device approval \
                      (300s) — did you tap \"Allow\" in the USB debugging dialog?"
                     ));
                 }
                 Err(_) if !got_any => {
                     if start.elapsed() > std::time::Duration::from_secs(60) {
-                        return Err(anyhow::anyhow!(
+                        return Err(crate::anyhow!(
                             "device handshake timed out (no reply within 60s — is USB debugging \
                              enabled and the device authorized?)"
                         ));
@@ -446,7 +445,7 @@ impl Actor {
                     continue;
                 }
                 Err(_) => {
-                    return Err(anyhow::anyhow!(
+                    return Err(crate::anyhow!(
                         "device handshake timed out (no activity within 15s — is USB debugging enabled?)"
                     ));
                 }
@@ -536,7 +535,7 @@ impl Actor {
                     }
                     DecodeOutcome::Incomplete => break,
                     DecodeOutcome::Invalid => {
-                        return Err(anyhow::anyhow!(
+                        return Err(crate::anyhow!(
                             "handshake: corrupt frame (bad magic/crc) — tearing down"
                         ));
                     }

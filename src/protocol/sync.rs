@@ -12,7 +12,7 @@
 //! The functions are generic over any `AsyncRead + AsyncWrite` so they can be
 //! unit-tested against an in-memory pipe rather than a real device socket.
 
-use anyhow::{Result, bail};
+use crate::error::Result;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Write a sync header + payload.
@@ -22,7 +22,7 @@ pub(crate) async fn sync_write<S: AsyncWrite + Unpin>(
     data: &[u8],
 ) -> Result<()> {
     let len = u32::try_from(data.len())
-        .map_err(|_| anyhow::anyhow!("sync payload exceeds u32 length: {}", data.len()))?;
+        .map_err(|_| crate::anyhow!("sync payload exceeds u32 length: {}", data.len()))?;
     stream.write_all(id).await?;
     stream.write_all(&len.to_le_bytes()).await?;
     stream.write_all(data).await?;
@@ -176,7 +176,7 @@ pub(crate) fn parse_dent(body: &[u8]) -> Result<DirEntry> {
     let name_len = u32le(12) as usize;
     let end = 16usize
         .checked_add(name_len)
-        .ok_or_else(|| anyhow::anyhow!("sync DENT name length overflow"))?;
+        .ok_or_else(|| crate::anyhow!("sync DENT name length overflow"))?;
     if end > body.len() {
         bail!(
             "sync DENT name is truncated (declared {name_len} bytes, have {})",

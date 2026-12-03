@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 
-use anyhow::Result;
+use crate::error::Result;
 
 use crate::device::DeviceManager;
 use crate::device::state::ConnectionKind;
@@ -44,7 +44,7 @@ pub fn parse_target_addr(target: &str) -> Result<SocketAddr> {
     if let Ok(a) = format!("{target}:5555").parse::<SocketAddr>() {
         return Ok(a);
     }
-    anyhow::bail!("invalid address: {target}")
+    crate::bail!("invalid address: {target}")
 }
 
 /// The comma-separated feature string reported by `host:features`.

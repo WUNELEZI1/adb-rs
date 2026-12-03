@@ -7,7 +7,7 @@
 //!   * `host:forward:remove:<local>`
 //!   * `host:forward:remove-all`
 
-use anyhow::Result;
+use crate::error::Result;
 
 use crate::client::AdbClient;
 

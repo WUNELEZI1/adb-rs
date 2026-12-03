@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use crate::error::{Context, Result};
 use tokio::fs::File;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -29,12 +29,12 @@ async fn read_terminal_status<S: AsyncRead + Unpin>(stream: &mut S) -> Result<()
     let (id, len) = sync_read_header(stream).await?;
     match &id {
         b"OKAY" if len == 0 => Ok(()),
-        b"OKAY" => anyhow::bail!("adb push: OKAY response has nonzero length {len}"),
+        b"OKAY" => crate::bail!("adb push: OKAY response has nonzero length {len}"),
         b"FAIL" => {
             let msg = sync_read_exact(stream, len as usize).await?;
-            anyhow::bail!("adb push failed: {}", String::from_utf8_lossy(&msg));
+            crate::bail!("adb push failed: {}", String::from_utf8_lossy(&msg));
         }
-        other => anyhow::bail!("adb push: unexpected terminal response {other:?}"),
+        other => crate::bail!("adb push: unexpected terminal response {other:?}"),
     }
 }
 
