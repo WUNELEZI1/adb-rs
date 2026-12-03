@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn from_std_error() {
-        let io = std::io::Error::new(std::io::ErrorKind::Other, "boom");
+        let io = std::io::Error::other("boom");
         let e: Error = io.into();
         assert!(e.to_string().contains("boom"));
     }
