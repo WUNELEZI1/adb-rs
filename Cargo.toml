@@ -32,3 +32,12 @@ crypto-bigint = "0.7"
 sha1 = "0.11"
 # RNG (RSA key generation / signature blinding). 0.10 is stable.
 rand = "0.10"
+
+# 发布构建：体积优先（与 fastboot-rs 保持一致）
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false

@@ -1,0 +1,24 @@
+# 项目级 cargo 配置：仅支持 Windows（32/64 位）。
+#
+# 工具链固化在 /workspace 内：
+#   export RUSTUP_HOME=/workspace/.rustup
+#   export CARGO_HOME=/workspace/.cargo     # 已配 rsproxy 国内源
+#
+# 依赖已 vendor 到 ./vendor（见 [source] 段），可完全离线构建。
+
+[build]
+target = "x86_64-pc-windows-msvc"
+
+# 在 Linux 开发机上用 wine 跑 Windows 测试
+[target.x86_64-pc-windows-gnu]
+runner = "./scripts/run-wine.sh"
+
+[target.i686-pc-windows-gnu]
+runner = "./scripts/run-wine32.sh"
+
+# 依赖已 vendor 到 ./vendor，完全离线可构建。
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"

@@ -37,3 +37,28 @@ fn nibble(c: u8) -> Result<u8> {
         _ => crate::bail!("invalid hex digit: {:?}", c as char),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip() {
+        let data = [0x00u8, 0x0f, 0xa5, 0xff, 0x10];
+        let s = encode(&data);
+        assert_eq!(s, "000fa5ff10");
+        assert_eq!(decode(&s).unwrap(), data);
+    }
+
+    #[test]
+    fn uppercase_and_empty() {
+        assert_eq!(decode("DEADBEEF").unwrap(), vec![0xde, 0xad, 0xbe, 0xef]);
+        assert!(decode("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid() {
+        assert!(decode("abc").is_err()); // odd length
+        assert!(decode("zz").is_err()); // non-hex
+    }
+}
