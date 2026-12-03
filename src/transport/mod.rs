@@ -9,11 +9,11 @@
 pub mod usb_transport;
 
 use crate::error::{Context, Result};
+use crate::rt::{Notify, RecvTimeout, mpsc, oneshot};
 use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::auth::AuthKey;
 use crate::utils::host_tag;
@@ -180,6 +180,16 @@ enum ActorCmd {
     Shutdown,
 }
 
+/// 合并后的事件：设备字节 / 控制命令 / 流写入。
+///
+/// 三个来源（reader 线程、命令发送者、流写入者）都投递到同一个通道，
+/// actor 只需单通道阻塞接收，不再需要 `select!` 多路等待。
+enum Event {
+    Raw(Option<Vec<u8>>),
+    Cmd(Option<ActorCmd>),
+    Out(Option<(u32, Vec<u8>)>),
+}
+
 /// Handle to a device connection, held by the device manager.
 #[derive(Clone)]
 pub struct DeviceConnection {
@@ -189,34 +199,38 @@ pub struct DeviceConnection {
 
 impl DeviceConnection {
     /// Wait until the CNXN/AUTH handshake has completed (or failed).
-    pub async fn wait_ready(&self) {
-        self.ready.notified().await;
+    pub fn wait_ready(&self) {
+        self.ready.wait();
+    }
+
+    /// 带超时等待握手完成；返回是否在超时前就绪。
+    pub fn wait_ready_timeout(&self, timeout: std::time::Duration) -> bool {
+        self.ready.wait_timeout(timeout)
     }
 
     /// Open a logical stream to `service` (e.g. `shell:ls`, `sync:`, `exec:...`).
-    pub async fn open_stream(&self, service: &str) -> Result<StreamHandle> {
+    pub fn open_stream(&self, service: &str) -> Result<StreamHandle> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(ActorCmd::Open {
                 service: service.to_string(),
                 reply: reply_tx,
             })
-            .await
             .context("device actor is down")?;
         reply_rx
-            .await
+            .recv()
             .context("device actor is down")?
             .context("open stream")
     }
 
     /// Request the actor to shut down.
-    pub async fn shutdown(&self) {
-        let _ = self.cmd_tx.send(ActorCmd::Shutdown).await;
+    pub fn shutdown(&self) {
+        let _ = self.cmd_tx.send(ActorCmd::Shutdown);
     }
 
     /// Returns `true` if the device actor task is still alive.
-    pub async fn ping(&self) -> bool {
-        self.cmd_tx.send(ActorCmd::Ping).await.is_ok()
+    pub fn ping(&self) -> bool {
+        self.cmd_tx.send(ActorCmd::Ping).is_ok()
     }
 }
 
@@ -229,26 +243,22 @@ pub struct StreamHandle {
 }
 
 impl StreamHandle {
-    pub async fn write(&self, data: &[u8]) -> Result<()> {
+    pub fn write(&self, data: &[u8]) -> Result<()> {
         self.out_tx
             .send((self.local_id, data.to_vec()))
-            .await
             .context("device stream closed")?;
         Ok(())
     }
 
     /// Receive the next chunk of data, or `None` when the device closed the stream.
-    pub async fn read(&mut self) -> Option<Vec<u8>> {
-        self.in_rx.recv().await.flatten()
+    pub fn read(&mut self) -> Option<Vec<u8>> {
+        self.in_rx.recv().flatten()
     }
 
-    pub async fn close(&self) {
-        let _ = self
-            .cmd_tx
-            .send(ActorCmd::CloseStream {
-                local_id: self.local_id,
-            })
-            .await;
+    pub fn close(&self) {
+        let _ = self.cmd_tx.send(ActorCmd::CloseStream {
+            local_id: self.local_id,
+        });
     }
 
     /// Split into a clonable writer and an owned reader (for concurrent proxying).
@@ -288,21 +298,17 @@ pub struct StreamWriter {
 }
 
 impl StreamWriter {
-    pub async fn write(&self, data: &[u8]) -> Result<()> {
+    pub fn write(&self, data: &[u8]) -> Result<()> {
         self.out_tx
             .send((self.local_id, data.to_vec()))
-            .await
             .context("device stream closed")?;
         Ok(())
     }
 
-    pub async fn close(&self) {
-        let _ = self
-            .cmd_tx
-            .send(ActorCmd::CloseStream {
-                local_id: self.local_id,
-            })
-            .await;
+    pub fn close(&self) {
+        let _ = self.cmd_tx.send(ActorCmd::CloseStream {
+            local_id: self.local_id,
+        });
     }
 }
 
@@ -312,16 +318,14 @@ pub struct StreamReader {
 }
 
 impl StreamReader {
-    pub async fn read(&mut self) -> Option<Vec<u8>> {
-        self.in_rx.recv().await.flatten()
+    pub fn read(&mut self) -> Option<Vec<u8>> {
+        self.in_rx.recv().flatten()
     }
 }
 
 struct Actor {
-    raw_rx: mpsc::Receiver<Vec<u8>>,
+    events_rx: mpsc::Receiver<Event>,
     raw_tx: mpsc::Sender<Vec<u8>>,
-    cmd_rx: mpsc::Receiver<ActorCmd>,
-    out_rx: mpsc::Receiver<(u32, Vec<u8>)>,
     out_tx: mpsc::Sender<(u32, Vec<u8>)>,
     cmd_tx: mpsc::Sender<ActorCmd>,
     streams: HashMap<u32, StreamState>,
@@ -340,6 +344,9 @@ struct Actor {
     /// device then waits for the user to approve on-screen (handshake bound
     /// widens from 15s to 300s while this is true).
     awaiting_confirm: bool,
+    /// 握手期间收到的命令/写出事件：不能丢（否则对应的 oneshot 永远等不到回复），
+    /// 暂存到握手完成后再按序处理。
+    deferred: VecDeque<Event>,
 }
 
 impl Actor {
@@ -356,12 +363,29 @@ impl Actor {
 }
 
 impl Actor {
-    async fn send_raw(&self, msg: &AdbMessage) -> Result<()> {
+    fn send_raw(&self, msg: &AdbMessage) -> Result<()> {
         self.raw_tx
             .send(msg.encode())
-            .await
             .context("device link closed")?;
         Ok(())
+    }
+
+    /// 从事件流中等待设备字节（握手期间忽略命令/写出事件）。
+    fn recv_raw_timeout(&mut self, timeout: std::time::Duration) -> RecvTimeout<Vec<u8>> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remain = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.events_rx.recv_timeout(remain) {
+                RecvTimeout::Data(Event::Raw(Some(b))) => return RecvTimeout::Data(b),
+                RecvTimeout::Data(Event::Raw(None)) => return RecvTimeout::Closed,
+                RecvTimeout::Data(ev) => {
+                    self.deferred.push_back(ev);
+                    continue;
+                }
+                RecvTimeout::Closed => return RecvTimeout::Closed,
+                RecvTimeout::Timeout => return RecvTimeout::Timeout,
+            }
+        }
     }
 
     /// Perform the CNXN/AUTH handshake. Returns once the device is connected
@@ -383,7 +407,7 @@ impl Actor {
     /// A device `A_CNXN` is always the *final* handshake message, so we return
     /// as soon as we see one — there is no "initial CNXN before auth" in the
     /// real protocol.
-    async fn handshake(&mut self) -> Result<()> {
+    fn handshake(&mut self) -> Result<()> {
         // ADB identity string format is "<systemtype>:<serialno>:<banner>"
         // (protocol.txt). We are the host side, so systemtype = "host" with an
         // empty serial number.
@@ -393,8 +417,7 @@ impl Actor {
             ADB_VERSION,
             self.max_data,
             banner_bytes.clone(),
-        ))
-        .await?;
+        ))?;
 
         // adbd can drop the very first CNXN while it is still spinning up (the
         // device first appears as `offline`); adb itself answers this by
@@ -417,17 +440,18 @@ impl Actor {
             } else {
                 std::time::Duration::from_secs(15)
             };
-            let recv = tokio::time::timeout(timeout, self.raw_rx.recv());
-            let bytes = match recv.await {
-                Ok(Some(b)) => b,
-                Ok(None) => return Err(crate::anyhow!("device link closed during handshake")),
-                Err(_) if self.awaiting_confirm => {
+            let bytes = match self.recv_raw_timeout(timeout) {
+                RecvTimeout::Data(b) => b,
+                RecvTimeout::Closed => {
+                    return Err(crate::anyhow!("device link closed during handshake"));
+                }
+                RecvTimeout::Timeout if self.awaiting_confirm => {
                     return Err(crate::anyhow!(
                         "device handshake timed out while waiting for on-device approval \
                      (300s) — did you tap \"Allow\" in the USB debugging dialog?"
                     ));
                 }
-                Err(_) if !got_any => {
+                RecvTimeout::Timeout if !got_any => {
                     if start.elapsed() > std::time::Duration::from_secs(60) {
                         return Err(crate::anyhow!(
                             "device handshake timed out (no reply within 60s — is USB debugging \
@@ -440,11 +464,10 @@ impl Actor {
                         ADB_VERSION,
                         self.max_data,
                         banner_bytes.clone(),
-                    ))
-                    .await?;
+                    ))?;
                     continue;
                 }
-                Err(_) => {
+                RecvTimeout::Timeout => {
                     return Err(crate::anyhow!(
                         "device handshake timed out (no activity within 15s — is USB debugging enabled?)"
                     ));
@@ -501,8 +524,7 @@ impl Actor {
                                             ADB_AUTH_RSAPUBLICKEY,
                                             0,
                                             payload,
-                                        ))
-                                        .await?;
+                                        ))?;
                                         sent_signature = false;
                                         self.awaiting_confirm = true;
                                         info!(
@@ -515,8 +537,7 @@ impl Actor {
                                             ADB_AUTH_SIGNATURE,
                                             0,
                                             sig,
-                                        ))
-                                        .await?;
+                                        ))?;
                                         sent_signature = true;
                                         debug!("sent AUTH signature for device token");
                                     }
@@ -544,8 +565,8 @@ impl Actor {
         }
     }
 
-    async fn run(mut self) {
-        let connected = match self.handshake().await {
+    fn run(mut self) {
+        let connected = match self.handshake() {
             Ok(()) => true,
             Err(e) => {
                 warn!("adb transport handshake failed: {e:#}");
@@ -560,85 +581,83 @@ impl Actor {
         self.ready.notify_one();
         debug!("adb transport handshake complete");
         loop {
-            tokio::select! {
-                cmd = self.cmd_rx.recv() => {
-                    match cmd {
-                        None => break,
-                        Some(ActorCmd::Open { service, reply }) => {
-                            let local_id = self.next_id;
-                            self.next_id += 1;
-                            debug!("open stream local_id={local_id} service={service:?}");
-                            let (in_tx, in_rx) = mpsc::channel::<Option<Vec<u8>>>(64);
-                            self.streams.insert(local_id, StreamState {
-                                in_tx,
-                                remote_id: 0,
-                                // Outbound window: the device can accept up to
-                                // its own maxdata, so grant based on the
-                                // negotiated effective cap (min of ours/peer),
-                                // not our local max_data alone.
-                                credit: self.effective_max_data(),
-                                pending: VecDeque::new(),
-                            });
-                            let handle = StreamHandle {
-                                local_id,
-                                out_tx: self.out_tx.clone(),
-                                in_rx,
-                                cmd_tx: self.cmd_tx.clone(),
-                            };
-                            // ADB destination is a NUL-terminated string. Modern adbd
-                            // strips trailing NULs, while older implementations require it.
-                            let mut destination = service.into_bytes();
-                            destination.push(0);
-                            let open = AdbMessage::new(A_OPEN, local_id, 0, destination);
-                            let _ = self.raw_tx.send(open.encode()).await;
-                            let _ = reply.send(Ok(handle));
-                        }
-                        Some(ActorCmd::CloseStream { local_id }) => self.close_stream(local_id, true),
-                        Some(ActorCmd::Ping) => {}
-                        Some(ActorCmd::Shutdown) => break,
-                    }
+            let next = match self.deferred.pop_front() {
+                Some(ev) => Some(ev),
+                None => self.events_rx.recv(),
+            };
+            match next {
+                None => break,
+                Some(Event::Cmd(None)) | Some(Event::Raw(None)) | Some(Event::Out(None)) => break,
+                Some(Event::Cmd(Some(ActorCmd::Open { service, reply }))) => {
+                    let local_id = self.next_id;
+                    self.next_id += 1;
+                    debug!("open stream local_id={local_id} service={service:?}");
+                    let (in_tx, in_rx) = mpsc::channel::<Option<Vec<u8>>>(64);
+                    self.streams.insert(
+                        local_id,
+                        StreamState {
+                            in_tx,
+                            remote_id: 0,
+                            // Outbound window: the device can accept up to its own
+                            // maxdata, so grant based on the negotiated effective cap.
+                            credit: self.effective_max_data(),
+                            pending: VecDeque::new(),
+                        },
+                    );
+                    let handle = StreamHandle {
+                        local_id,
+                        out_tx: self.out_tx.clone(),
+                        in_rx,
+                        cmd_tx: self.cmd_tx.clone(),
+                    };
+                    // ADB destination is a NUL-terminated string.
+                    let mut destination = service.into_bytes();
+                    destination.push(0);
+                    let open = AdbMessage::new(A_OPEN, local_id, 0, destination);
+                    let _ = self.raw_tx.send(open.encode());
+                    let _ = reply.send(Ok(handle));
                 }
-                bytes = self.raw_rx.recv() => {
-                    match bytes {
-                        None => break,
-                        Some(b) => {
-                            self.inbuf.extend_from_slice(&b);
-                            loop {
-                                match decode_message(&self.inbuf) {
-                                    DecodeOutcome::Ok(msg, consumed) => {
-                                        self.inbuf.drain(..consumed);
-                                        debug!(
-                                            "recv from device: {} arg0={} arg1={} len={}",
-                                            cmd_name(msg.command),
-                                            msg.arg0,
-                                            msg.arg1,
-                                            msg.data.len()
-                                        );
-                                        self.handle_device_message(msg).await;
-                                    }
-                                    DecodeOutcome::Incomplete => break,
-                                    DecodeOutcome::Invalid => {
-                                        warn!("recv corrupt frame (bad magic/crc) — tearing down connection");
-                                        return;
-                                    }
-                                }
+                Some(Event::Cmd(Some(ActorCmd::CloseStream { local_id }))) => {
+                    self.close_stream(local_id, true)
+                }
+                Some(Event::Cmd(Some(ActorCmd::Ping))) => {}
+                Some(Event::Cmd(Some(ActorCmd::Shutdown))) => break,
+                Some(Event::Raw(Some(b))) => {
+                    self.inbuf.extend_from_slice(&b);
+                    loop {
+                        match decode_message(&self.inbuf) {
+                            DecodeOutcome::Ok(msg, consumed) => {
+                                self.inbuf.drain(..consumed);
+                                debug!(
+                                    "recv from device: {} arg0={} arg1={} len={}",
+                                    cmd_name(msg.command),
+                                    msg.arg0,
+                                    msg.arg1,
+                                    msg.data.len()
+                                );
+                                self.handle_device_message(msg);
+                            }
+                            DecodeOutcome::Incomplete => break,
+                            DecodeOutcome::Invalid => {
+                                warn!(
+                                    "recv corrupt frame (bad magic/crc) — tearing down connection"
+                                );
+                                return;
                             }
                         }
                     }
                 }
-                out = self.out_rx.recv() => {
-                    if let Some((local_id, data)) = out {
-                        if let Some(st) = self.streams.get_mut(&local_id) {
-                            st.pending.push_back(data);
-                        }
-                        self.flush_stream(local_id).await;
+                Some(Event::Out(Some((local_id, data)))) => {
+                    if let Some(st) = self.streams.get_mut(&local_id) {
+                        st.pending.push_back(data);
                     }
+                    self.flush_stream(local_id);
                 }
             }
         }
     }
 
-    async fn handle_device_message(&mut self, msg: AdbMessage) {
+    fn handle_device_message(&mut self, msg: AdbMessage) {
         match msg.command {
             A_OKAY => {
                 let local = msg.arg1;
@@ -651,7 +670,7 @@ impl Actor {
                     // (peer's maxdata governs how much we may send to it).
                     st.credit = st.credit.saturating_add(cap);
                 }
-                self.flush_stream(local).await;
+                self.flush_stream(local);
             }
             A_WRTE => {
                 let local = msg.arg1;
@@ -662,10 +681,10 @@ impl Actor {
                 );
                 if let Some(st) = self.streams.get_mut(&local) {
                     st.remote_id = remote;
-                    let _ = st.in_tx.send(Some(msg.data)).await;
+                    let _ = st.in_tx.send(Some(msg.data));
                 }
                 let okay = AdbMessage::new(A_OKAY, local, remote, Vec::new());
-                let _ = self.raw_tx.send(okay.encode()).await;
+                let _ = self.raw_tx.send(okay.encode());
             }
             A_CLSE => {
                 let local = msg.arg1;
@@ -675,7 +694,7 @@ impl Actor {
                 // stream bidirectionally, and replying OKAY leaves the device
                 // side half-open, leaking its stream slots across commands.
                 let clse = AdbMessage::new(A_CLSE, local, remote, Vec::new());
-                let _ = self.raw_tx.send(clse.encode()).await;
+                let _ = self.raw_tx.send(clse.encode());
             }
             A_OPEN => {
                 // Device-initiated (reverse) stream. The payload is the
@@ -691,7 +710,7 @@ impl Actor {
                 if remote_id == 0 || spec.is_empty() {
                     // Malformed request; refuse.
                     let clse = AdbMessage::new(A_CLSE, msg.arg1, msg.arg0, Vec::new());
-                    let _ = self.raw_tx.send(clse.encode()).await;
+                    let _ = self.raw_tx.send(clse.encode());
                     return;
                 }
                 let local_id = self.next_id;
@@ -708,12 +727,12 @@ impl Actor {
                 );
                 // Acknowledge the open (OKAY(arg0=our id, arg1=device id)).
                 let okay = AdbMessage::new(A_OKAY, local_id, remote_id, Vec::new());
-                let _ = self.raw_tx.send(okay.encode()).await;
+                let _ = self.raw_tx.send(okay.encode());
                 // Bridge: connect to the host target and pump bytes both ways.
                 let out_tx = self.out_tx.clone();
                 let cmd_tx = self.cmd_tx.clone();
-                tokio::spawn(async move {
-                    bridge_reverse(local_id, &spec, out_tx, cmd_tx, in_rx).await;
+                std::thread::spawn(move || {
+                    bridge_reverse(local_id, &spec, out_tx, cmd_tx, in_rx);
                 });
             }
             A_CNXN => {}
@@ -731,7 +750,7 @@ impl Actor {
         }
     }
 
-    async fn flush_stream(&mut self, local_id: u32) {
+    fn flush_stream(&mut self, local_id: u32) {
         let (remote_id, mut credit) = match self.streams.get(&local_id) {
             Some(st) if st.remote_id != 0 => (st.remote_id, st.credit),
             _ => return,
@@ -767,7 +786,7 @@ impl Actor {
                 break;
             }
             let wrte = AdbMessage::new(A_WRTE, local_id, remote_id, to_send.to_vec());
-            if self.raw_tx.send(wrte.encode()).await.is_err() {
+            if self.raw_tx.send(wrte.encode()).is_err() {
                 return;
             }
             credit -= len;
@@ -803,51 +822,60 @@ fn hex_dump(b: &[u8]) -> String {
 ///     and write to the socket.
 ///
 /// When either side closes, the stream is closed (CLSE to the device).
-async fn bridge_reverse(
+fn bridge_reverse(
     local_id: u32,
     spec: &str,
     out_tx: mpsc::Sender<(u32, Vec<u8>)>,
     cmd_tx: mpsc::Sender<ActorCmd>,
-    mut in_rx: mpsc::Receiver<Option<Vec<u8>>>,
+    in_rx: mpsc::Receiver<Option<Vec<u8>>>,
 ) {
-    let sock = match TcpStream::connect(spec).await {
+    let sock = match TcpStream::connect(spec) {
         Ok(s) => s,
         Err(e) => {
             warn!("reverse connect to {spec} failed: {e:#}");
-            let _ = cmd_tx.send(ActorCmd::CloseStream { local_id }).await;
+            let _ = cmd_tx.send(ActorCmd::CloseStream { local_id });
             return;
         }
     };
-    let (mut sr, mut sw) = sock.into_split();
+    let mut sw = sock;
+    let mut sr = match sw.try_clone() {
+        Ok(s) => s,
+        Err(e) => {
+            warn!("reverse connect to {spec} failed to clone socket: {e}");
+            let _ = cmd_tx.send(ActorCmd::CloseStream { local_id });
+            return;
+        }
+    };
     let w = out_tx.clone();
     let c = cmd_tx.clone();
-    let t1 = tokio::spawn(async move {
+    let t1 = std::thread::spawn(move || {
         let mut buf = [0u8; 16384];
         loop {
-            match sr.read(&mut buf).await {
+            match sr.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if w.send((local_id, buf[..n].to_vec())).await.is_err() {
+                    if w.send((local_id, buf[..n].to_vec())).is_err() {
                         break;
                     }
                 }
             }
         }
-        let _ = c.send(ActorCmd::CloseStream { local_id }).await;
+        let _ = c.send(ActorCmd::CloseStream { local_id });
     });
-    let t2 = tokio::spawn(async move {
-        while let Some(Some(data)) = in_rx.recv().await {
-            if sw.write_all(&data).await.is_err() {
+    let t2 = std::thread::spawn(move || {
+        while let Some(Some(data)) = in_rx.recv() {
+            if sw.write_all(&data).is_err() {
                 break;
             }
         }
-        let _ = sw.shutdown().await;
+        let _ = sw.shutdown(std::net::Shutdown::Write);
     });
-    let _ = tokio::join!(t1, t2);
+    let _ = t1.join();
+    let _ = t2.join();
 }
 
 /// Spawn the multiplexing actor over the provided raw byte channels.
-pub async fn spawn_connection(
+pub fn spawn_connection(
     raw_rx: mpsc::Receiver<Vec<u8>>,
     raw_tx: mpsc::Sender<Vec<u8>>,
     max_data: u32,
@@ -855,12 +883,48 @@ pub async fn spawn_connection(
 ) -> Result<DeviceConnection> {
     let (cmd_tx, cmd_rx) = mpsc::channel::<ActorCmd>(64);
     let (out_tx, out_rx) = mpsc::channel::<(u32, Vec<u8>)>(256);
+    let (ev_tx, ev_rx) = mpsc::channel::<Event>(256);
     let ready = Arc::new(Notify::new());
+
+    // 三路输入合并为一个事件通道，actor 只需单通道接收（替代 select!）。
+    {
+        let e = ev_tx.clone();
+        std::thread::spawn(move || {
+            while let Some(b) = raw_rx.recv() {
+                if e.send(Event::Raw(Some(b))).is_err() {
+                    return;
+                }
+            }
+            let _ = e.send(Event::Raw(None));
+        });
+    }
+    {
+        let e = ev_tx.clone();
+        std::thread::spawn(move || {
+            while let Some(c) = cmd_rx.recv() {
+                if e.send(Event::Cmd(Some(c))).is_err() {
+                    return;
+                }
+            }
+            let _ = e.send(Event::Cmd(None));
+        });
+    }
+    {
+        let e = ev_tx.clone();
+        std::thread::spawn(move || {
+            while let Some(o) = out_rx.recv() {
+                if e.send(Event::Out(Some(o))).is_err() {
+                    return;
+                }
+            }
+            let _ = e.send(Event::Out(None));
+        });
+    }
+    drop(ev_tx);
+
     let actor = Actor {
-        raw_rx,
+        events_rx: ev_rx,
         raw_tx,
-        cmd_rx,
-        out_rx,
         out_tx: out_tx.clone(),
         cmd_tx: cmd_tx.clone(),
         streams: HashMap::new(),
@@ -871,9 +935,10 @@ pub async fn spawn_connection(
         inbuf: Vec::new(),
         ready: ready.clone(),
         awaiting_confirm: false,
+        deferred: VecDeque::new(),
     };
-    tokio::spawn(async move {
-        actor.run().await;
+    std::thread::spawn(move || {
+        actor.run();
     });
     Ok(DeviceConnection { cmd_tx, ready })
 }
@@ -881,14 +946,14 @@ pub async fn spawn_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
 
     /// Read one full ADB frame from the actor's output channel.
-    async fn recv_frame(rx: &mut mpsc::Receiver<Vec<u8>>) -> AdbMessage {
+    fn recv_frame(rx: &mut mpsc::Receiver<Vec<u8>>) -> AdbMessage {
         let mut buf = Vec::new();
         loop {
-            let b = rx.recv().await.expect("actor channel closed");
+            let b = rx.recv().expect("actor channel closed");
             buf.extend_from_slice(&b);
             match decode_message(&buf) {
                 DecodeOutcome::Ok(msg, _) => return msg,
@@ -900,35 +965,33 @@ mod tests {
 
     /// A device-initiated OPEN (reverse) must be bridged to the host-side TCP
     /// target with full bidirectional data flow, without any real device.
-    #[tokio::test]
-    async fn reverse_open_bridges_to_host_tcp() {
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    #[test]
+    fn reverse_open_bridges_to_host_tcp() {
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let spec = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
 
             let (raw_tx, raw_rx) = mpsc::channel::<Vec<u8>>(64);
             let (host_tx, host_rx) = mpsc::channel::<Vec<u8>>(64);
             let auth = Arc::new(AuthKey::generate().unwrap());
-            let conn = spawn_connection(raw_rx, host_tx, 4096, auth).await.unwrap();
+            let conn = spawn_connection(raw_rx, host_tx, 4096, auth).unwrap();
             let _keep = conn;
 
             // Device handshake: answer our CNXN with its own.
             raw_tx
                 .send(AdbMessage::new(A_CNXN, ADB_VERSION, 4096, b"device::test".to_vec()).encode())
-                .await
                 .unwrap();
 
             // Device opens a reverse stream toward `spec`.
             raw_tx
                 .send(AdbMessage::new(A_OPEN, 99, 0, spec.into_bytes()).encode())
-                .await
                 .unwrap();
 
             // Expect OKAY(local_id, 99).
             let mut frames = host_rx;
             let mut local_id = 0;
             for _ in 0..4 {
-                let m = recv_frame(&mut frames).await;
+                let m = recv_frame(&mut frames);
                 if m.command == A_OKAY && m.arg1 == 99 {
                     local_id = m.arg0;
                     break;
@@ -937,11 +1000,11 @@ mod tests {
             assert_ne!(local_id, 0, "actor never acknowledged the reverse OPEN");
 
             // The bridge task connects to our listener.
-            let (mut target, _) = listener.accept().await.unwrap();
+            let (mut target, _) = listener.accept().unwrap();
 
             // Host target -> device.
-            target.write_all(b"hello").await.unwrap();
-            let m = recv_frame(&mut frames).await;
+            target.write_all(b"hello").unwrap();
+            let m = recv_frame(&mut frames);
             assert_eq!(m.command, A_WRTE, "expected WRTE, got {:?}", m.command);
             assert_eq!(m.arg0, local_id);
             assert_eq!(m.arg1, 99);
@@ -950,42 +1013,37 @@ mod tests {
             // Device -> host target.
             raw_tx
                 .send(AdbMessage::new(A_WRTE, 99, local_id, b"world".to_vec()).encode())
-                .await
                 .unwrap();
             let mut buf = [0u8; 8];
-            let n = target.read(&mut buf).await.unwrap();
+            let n = target.read(&mut buf).unwrap();
             assert_eq!(&buf[..n], b"world");
-        })
-        .await;
-        result.expect("reverse bridge test timed out");
+        }
     }
 
-    #[tokio::test]
-    async fn unknown_key_pairing_sends_public_key_after_rejected_signature() {
-        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+    #[test]
+    fn unknown_key_pairing_sends_public_key_after_rejected_signature() {
+        {
             let (device_tx, raw_rx) = mpsc::channel::<Vec<u8>>(64);
             let (host_tx, mut host_rx) = mpsc::channel::<Vec<u8>>(64);
             let auth = Arc::new(AuthKey::generate().unwrap());
-            let conn = spawn_connection(raw_rx, host_tx, 4096, auth).await.unwrap();
+            let conn = spawn_connection(raw_rx, host_tx, 4096, auth).unwrap();
 
-            let cnxn = recv_frame(&mut host_rx).await;
+            let cnxn = recv_frame(&mut host_rx);
             assert_eq!(cnxn.command, A_CNXN);
             assert_eq!(cnxn.data.last(), Some(&0));
 
             device_tx
                 .send(AdbMessage::new(A_AUTH, ADB_AUTH_TOKEN, 0, vec![1; 20]).encode())
-                .await
                 .unwrap();
-            let signature = recv_frame(&mut host_rx).await;
+            let signature = recv_frame(&mut host_rx);
             assert_eq!(signature.command, A_AUTH);
             assert_eq!(signature.arg0, ADB_AUTH_SIGNATURE);
 
             // A fresh challenge after a signature means the key was rejected.
             device_tx
                 .send(AdbMessage::new(A_AUTH, ADB_AUTH_TOKEN, 0, vec![2; 20]).encode())
-                .await
                 .unwrap();
-            let public_key = recv_frame(&mut host_rx).await;
+            let public_key = recv_frame(&mut host_rx);
             assert_eq!(public_key.command, A_AUTH);
             assert_eq!(public_key.arg0, ADB_AUTH_RSAPUBLICKEY);
             assert_eq!(public_key.data.last(), Some(&0));
@@ -995,40 +1053,34 @@ mod tests {
             // Once authorized, a new challenge is signed normally again.
             device_tx
                 .send(AdbMessage::new(A_AUTH, ADB_AUTH_TOKEN, 0, vec![3; 20]).encode())
-                .await
                 .unwrap();
-            let signature = recv_frame(&mut host_rx).await;
+            let signature = recv_frame(&mut host_rx);
             assert_eq!(signature.arg0, ADB_AUTH_SIGNATURE);
-            conn.shutdown().await;
-        })
-        .await
-        .expect("auth pairing test timed out");
+            conn.shutdown();
+        }
     }
 
-    #[tokio::test]
-    async fn open_service_is_nul_terminated() {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    #[test]
+    fn open_service_is_nul_terminated() {
+        {
             let (device_tx, raw_rx) = mpsc::channel::<Vec<u8>>(64);
             let (host_tx, mut host_rx) = mpsc::channel::<Vec<u8>>(64);
             let auth = Arc::new(AuthKey::generate().unwrap());
-            let conn = spawn_connection(raw_rx, host_tx, 4096, auth).await.unwrap();
-            let _ = recv_frame(&mut host_rx).await;
+            let conn = spawn_connection(raw_rx, host_tx, 4096, auth).unwrap();
+            let _ = recv_frame(&mut host_rx);
             device_tx
                 .send(
                     AdbMessage::new(A_CNXN, ADB_VERSION, 4096, b"device::test\0".to_vec()).encode(),
                 )
-                .await
                 .unwrap();
 
-            let stream = conn.open_stream("shell:echo ok").await.unwrap();
-            let open = recv_frame(&mut host_rx).await;
+            let stream = conn.open_stream("shell:echo ok").unwrap();
+            let open = recv_frame(&mut host_rx);
             assert_eq!(open.command, A_OPEN);
             assert_eq!(open.data, b"shell:echo ok\0");
-            stream.close().await;
-            conn.shutdown().await;
-        })
-        .await
-        .expect("open framing test timed out");
+            stream.close();
+            conn.shutdown();
+        }
     }
 
     #[test]

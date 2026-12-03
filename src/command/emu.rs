@@ -6,10 +6,10 @@
 //! the command, and print the console's reply — mirroring `adb emu`.
 
 use crate::error::{Context, Result};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 
-pub async fn run(command: &[String]) -> Result<()> {
+pub fn run(command: &[String]) -> Result<()> {
     if command.is_empty() {
         crate::bail!("usage: adb-rs emu <command> [args...]");
     }
@@ -18,19 +18,17 @@ pub async fn run(command: &[String]) -> Result<()> {
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(5554);
 
-    let mut stream = TcpStream::connect(("127.0.0.1", port))
-        .await
-        .with_context(|| {
-            format!("cannot connect to emulator console on port {port} (is an emulator running?)")
-        })?;
-    let (r, mut w) = stream.split();
-    let mut reader = BufReader::new(r);
+    let stream = TcpStream::connect(("127.0.0.1", port)).with_context(|| {
+        format!("cannot connect to emulator console on port {port} (is an emulator running?)")
+    })?;
+    let mut w = stream.try_clone()?;
+    let mut reader = BufReader::new(stream);
     let mut line = String::new();
 
     // Greeting: read until the console's terminating "OK" line.
     loop {
         line.clear();
-        let n = reader.read_line(&mut line).await?;
+        let n = reader.read_line(&mut line)?;
         if n == 0 {
             break;
         }
@@ -41,12 +39,12 @@ pub async fn run(command: &[String]) -> Result<()> {
 
     // Newer emulators require the auth token before accepting commands.
     if let Some(token) = emulator_auth_token() {
-        w.write_all(format!("auth {token}\n").as_bytes()).await?;
-        w.flush().await?;
+        w.write_all(format!("auth {token}\n").as_bytes())?;
+        w.flush()?;
         // Consume the auth reply up to and including its OK/KO line.
         loop {
             line.clear();
-            let n = reader.read_line(&mut line).await?;
+            let n = reader.read_line(&mut line)?;
             if n == 0 {
                 break;
             }
@@ -57,14 +55,14 @@ pub async fn run(command: &[String]) -> Result<()> {
     }
 
     let cmd = format!("{}\n", command.join(" "));
-    w.write_all(cmd.as_bytes()).await?;
-    w.flush().await?;
+    w.write_all(cmd.as_bytes())?;
+    w.flush()?;
 
     // Command reply: lines until the terminating OK/KO.
     let mut out = String::new();
     loop {
         line.clear();
-        let n = reader.read_line(&mut line).await?;
+        let n = reader.read_line(&mut line)?;
         if n == 0 {
             break;
         }

@@ -11,9 +11,9 @@
 #[cfg(windows)]
 mod imp {
     use crate::error::{Context as _, Result};
+    use crate::rt::mpsc;
     use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::mpsc;
 
     use crate::auth::AuthKey;
     use crate::transport::{ADB_MAX_DATA_USB, DeviceConnection, spawn_connection};
@@ -102,11 +102,8 @@ mod imp {
     }
 
     /// Enumerate currently attached ADB USB devices.
-    pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
-        let devices = tokio::task::spawn_blocking(enumerate_usb_sync)
-            .await
-            .map_err(|e| crate::anyhow!("USB enumeration task failed: {e}"))?;
-        Ok(devices)
+    pub fn enumerate_usb() -> Result<Vec<UsbDevice>> {
+        Ok(enumerate_usb_sync())
     }
 
     fn enumerate_usb_sync() -> Vec<UsbDevice> {
@@ -341,10 +338,7 @@ mod imp {
 
     /// Connect to a USB device and return a multiplexed [`DeviceConnection`] plus
     /// the device's serial number.
-    pub async fn connect_usb(
-        dev: &UsbDevice,
-        auth: Arc<AuthKey>,
-    ) -> Result<(DeviceConnection, String)> {
+    pub fn connect_usb(dev: &UsbDevice, auth: Arc<AuthKey>) -> Result<(DeviceConnection, String)> {
         let serial = dev.serial.clone();
         let path = dev.device_name.clone();
         let bulk_in = dev.bulk_in;
@@ -352,7 +346,7 @@ mod imp {
         let max_packet_out = dev.bulk_out_mps;
 
         // Open + initialize on a blocking thread (WinUSB calls are synchronous).
-        let shared = tokio::task::spawn_blocking(move || -> Result<Arc<WinUsbHandle>> {
+        let shared = (move || -> Result<Arc<WinUsbHandle>> {
             let device = unsafe { open_device(&path) };
             if device == INVALID_HANDLE_VALUE {
                 bail!(
@@ -383,9 +377,7 @@ mod imp {
                 bulk_in,
                 bulk_out,
             }))
-        })
-        .await
-        .map_err(|e| crate::anyhow!("USB open task failed: {e}"))??;
+        })()?;
 
         let (dev_tx, dev_rx) = mpsc::channel::<Vec<u8>>(1024);
         let (to_dev_tx, to_dev_rx) = mpsc::channel::<Vec<u8>>(1024);
@@ -398,7 +390,6 @@ mod imp {
         });
 
         let conn = spawn_connection(dev_rx, to_dev_tx, ADB_MAX_DATA_USB, auth)
-            .await
             .context("spawn transport actor")?;
         Ok((conn, serial))
     }
@@ -481,7 +472,7 @@ mod imp {
     fn writer_loop(
         shared: Arc<WinUsbHandle>,
         max_packet: usize,
-        mut to_dev_rx: mpsc::Receiver<Vec<u8>>,
+        to_dev_rx: mpsc::Receiver<Vec<u8>>,
     ) {
         while let Some(bytes) = to_dev_rx.blocking_recv() {
             if bytes.is_empty() {
@@ -545,9 +536,9 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::enumerate_usb;
-        #[tokio::test]
-        async fn enumerate_usb_runs_without_panic() {
-            let res = enumerate_usb().await;
+        #[test]
+        fn enumerate_usb_runs_without_panic() {
+            let res = enumerate_usb();
             assert!(res.is_ok(), "enumerate_usb errored: {:?}", res.err());
         }
     }
@@ -572,11 +563,11 @@ mod imp {
         pub product_id: u16,
     }
 
-    pub async fn enumerate_usb() -> Result<Vec<UsbDevice>> {
+    pub fn enumerate_usb() -> Result<Vec<UsbDevice>> {
         Ok(Vec::new())
     }
 
-    pub async fn connect_usb(
+    pub fn connect_usb(
         _dev: &UsbDevice,
         _auth: Arc<AuthKey>,
     ) -> Result<(DeviceConnection, String)> {

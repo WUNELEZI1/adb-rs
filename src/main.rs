@@ -13,6 +13,7 @@ mod command;
 mod device;
 mod i18n;
 mod protocol;
+mod rt;
 mod server;
 mod transport;
 mod utils;
@@ -22,7 +23,7 @@ mod winapi;
 use std::sync::Arc;
 
 use crate::error::Result;
-use tokio::sync::Notify;
+use crate::rt::Notify;
 
 use crate::auth::AuthKey;
 use crate::device::DeviceManager;
@@ -322,8 +323,7 @@ fn parse_cli(raw: &[String]) -> Result<Cli> {
     })
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     // 语言选择优先于一切输出：`--language <LANG>` 可出现在任意位置
     // （如 `adb-rs help --language zh-CN`），未指定时回退到环境变量。
     i18n::detect_env();
@@ -360,36 +360,30 @@ async fn main() -> Result<()> {
             let manager = DeviceManager::new(auth);
             let shutdown = Arc::new(Notify::new());
             let server_shutdown = shutdown.clone();
-            let server = tokio::spawn(async move {
-                if let Err(e) = server::run_server(manager, server_shutdown).await {
+            let server = std::thread::spawn(move || {
+                if let Err(e) = server::run_server(manager, server_shutdown) {
                     crate::error!("server error: {e:#}");
                 }
             });
-            // Exit on either Ctrl-C or a `kill-server` request.
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {
-                    crate::info!("ctrl-c received, shutting down");
-                    // Wake the monitor loop and the accept loop so they exit.
-                    shutdown.notify_waiters();
-                }
-                _ = shutdown.notified() => {
-                    crate::info!("kill-server received, shutting down");
-                }
-            }
-            server.abort();
+            // 等待 `kill-server`；Ctrl-C 由系统默认处理（进程直接退出）。
+            shutdown.wait();
+            crate::info!("kill-server received, shutting down");
+            // server 线程在下一个轮询周期看到 shutdown 后自行退出；
+            // 主线程无需 join（进程退出会回收）。
+            drop(server);
         }
         Commands::UsbTest => {
             let auth = Arc::new(AuthKey::load_or_generate(&adb_key_path())?);
             let mut devices = Vec::new();
             for attempt in 0..20 {
-                devices = transport::usb_transport::enumerate_usb().await?;
+                devices = transport::usb_transport::enumerate_usb()?;
                 if !devices.is_empty() {
                     break;
                 }
                 crate::warn!(
                     "enumerate returned 0 ADB nodes (attempt {attempt}); retrying in 300ms"
                 );
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                std::thread::sleep(std::time::Duration::from_millis(300));
             }
             if devices.is_empty() {
                 crate::error!("no ADB USB devices found after retries");
@@ -406,30 +400,19 @@ async fn main() -> Result<()> {
                     dev.vendor_id,
                     dev.product_id
                 );
-                match transport::usb_transport::connect_usb(dev, auth.clone()).await {
+                match transport::usb_transport::connect_usb(dev, auth.clone()) {
                     Ok((conn, serial)) => {
                         // Probe the handshake with a bounded timeout so a decoy
                         // interface (one that opens but never speaks ADB) doesn't
                         // block forever; 20s also leaves room for the first-time
                         // on-device approval dialog.
-                        match tokio::time::timeout(
-                            std::time::Duration::from_secs(20),
-                            conn.wait_ready(),
-                        )
-                        .await
-                        {
-                            Ok(()) => {
-                                crate::info!("handshake complete on serial={serial}");
-                                connected = Some((conn, serial));
-                                break;
-                            }
-                            Err(_) => {
-                                crate::warn!(
-                                    "handshake did not complete on this interface; trying next"
-                                );
-                                drop(conn);
-                            }
+                        if conn.wait_ready_timeout(std::time::Duration::from_secs(20)) {
+                            crate::info!("handshake complete on serial={serial}");
+                            connected = Some((conn, serial));
+                            break;
                         }
+                        crate::warn!("handshake did not complete on this interface; trying next");
+                        drop(conn);
                     }
                     Err(e) => crate::warn!("connect failed: {e:#}"),
                 }
@@ -442,20 +425,11 @@ async fn main() -> Result<()> {
                 }
             };
             crate::info!("running `echo handshake-ok` via shell");
-            match conn.open_stream("shell:echo handshake-ok").await {
+            match conn.open_stream("shell:echo handshake-ok") {
                 Ok(mut stream) => {
                     let mut buf = Vec::new();
-                    loop {
-                        match tokio::time::timeout(std::time::Duration::from_secs(5), stream.read())
-                            .await
-                        {
-                            Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
-                            Ok(None) => break,
-                            Err(_) => {
-                                crate::warn!("shell read timed out");
-                                break;
-                            }
-                        }
+                    while let Some(chunk) = stream.read() {
+                        buf.extend_from_slice(&chunk);
                     }
                     crate::info!(
                         "shell output: {:?}",
@@ -467,18 +441,16 @@ async fn main() -> Result<()> {
             drop(conn);
         }
         other => {
-            let mut client = client::AdbClient::connect(cli.debug).await?;
+            let mut client = client::AdbClient::connect(cli.debug)?;
             match other {
-                Commands::Devices => command::devices::run(&mut client).await?,
+                Commands::Devices => command::devices::run(&mut client)?,
                 Commands::Connect { target } => {
-                    let data = client
-                        .host_command(&format!("host:connect:{target}"))
-                        .await?;
+                    let data = client.host_command(&format!("host:connect:{target}"))?;
                     print!("{}", String::from_utf8_lossy(&data));
                 }
                 Commands::Disconnect { target } => {
                     let t = target.unwrap_or_default();
-                    let data = client.host_command(&format!("host:disconnect:{t}")).await?;
+                    let data = client.host_command(&format!("host:disconnect:{t}"))?;
                     print!("{}", String::from_utf8_lossy(&data));
                 }
                 Commands::Shell {
@@ -486,40 +458,34 @@ async fn main() -> Result<()> {
                     term,
                     cols,
                     rows,
-                } => {
-                    command::shell::run(
-                        &mut client,
-                        cli.serial.as_deref(),
-                        command,
-                        term.as_deref(),
-                        cols,
-                        rows,
-                    )
-                    .await?
-                }
+                } => command::shell::run(
+                    &mut client,
+                    cli.serial.as_deref(),
+                    command,
+                    term.as_deref(),
+                    cols,
+                    rows,
+                )?,
                 Commands::Push { local, remote } => {
-                    command::push::run(&mut client, cli.serial.as_deref(), &local, &remote).await?
+                    command::push::run(&mut client, cli.serial.as_deref(), &local, &remote)?
                 }
                 Commands::Pull { remote, local } => {
-                    command::pull::run(&mut client, cli.serial.as_deref(), &remote, &local).await?
+                    command::pull::run(&mut client, cli.serial.as_deref(), &remote, &local)?
                 }
                 Commands::Install { apk } => {
-                    command::install::run(&mut client, cli.serial.as_deref(), &apk).await?
+                    command::install::run(&mut client, cli.serial.as_deref(), &apk)?
                 }
                 Commands::Reboot { mode } => {
-                    command::reboot::run(&mut client, cli.serial.as_deref(), mode.as_deref())
-                        .await?
+                    command::reboot::run(&mut client, cli.serial.as_deref(), mode.as_deref())?
                 }
-                Commands::Logcat => {
-                    command::logcat::run(&mut client, cli.serial.as_deref()).await?
-                }
+                Commands::Logcat => command::logcat::run(&mut client, cli.serial.as_deref())?,
                 Commands::Ls {
                     long,
                     recursive,
                     remote,
                 } => {
                     let opts = command::ls::LsOpts { long, recursive };
-                    command::ls::run(&mut client, cli.serial.as_deref(), &remote, opts).await?
+                    command::ls::run(&mut client, cli.serial.as_deref(), &remote, opts)?
                 }
                 Commands::WaitForDevice { kind, timeout } => {
                     let k = match kind.as_str() {
@@ -531,16 +497,15 @@ async fn main() -> Result<()> {
                         }
                     };
                     let t = timeout.map(std::time::Duration::from_secs);
-                    command::wait_for_device::run(&mut client, k, t).await?
+                    command::wait_for_device::run(&mut client, k, t)?
                 }
                 Commands::Screencap { output } => {
-                    command::screencap::run(&mut client, cli.serial.as_deref(), output.as_deref())
-                        .await?
+                    command::screencap::run(&mut client, cli.serial.as_deref(), output.as_deref())?
                 }
-                Commands::Emu { command } => command::emu::run(&command).await?,
-                Commands::Jdwp => command::jdwp::run(&mut client, cli.serial.as_deref()).await?,
+                Commands::Emu { command } => command::emu::run(&command)?,
+                Commands::Jdwp => command::jdwp::run(&mut client, cli.serial.as_deref())?,
                 Commands::Tcpip { port } => {
-                    command::tcpip::run(&mut client, cli.serial.as_deref(), port).await?
+                    command::tcpip::run(&mut client, cli.serial.as_deref(), port)?
                 }
                 Commands::Reverse {
                     list,
@@ -566,7 +531,7 @@ async fn main() -> Result<()> {
                             no_rebind,
                         }
                     };
-                    command::reverse::run(&mut client, cli.serial.as_deref(), &args).await?
+                    command::reverse::run(&mut client, cli.serial.as_deref(), &args)?
                 }
                 Commands::Forward {
                     list,
@@ -592,19 +557,15 @@ async fn main() -> Result<()> {
                             no_rebind,
                         }
                     };
-                    command::forward::run(&mut client, &args).await?
+                    command::forward::run(&mut client, &args)?
                 }
-                Commands::Root => {
-                    command::root::run(&mut client, cli.serial.as_deref(), false).await?
-                }
-                Commands::Unroot => {
-                    command::root::run(&mut client, cli.serial.as_deref(), true).await?
-                }
+                Commands::Root => command::root::run(&mut client, cli.serial.as_deref(), false)?,
+                Commands::Unroot => command::root::run(&mut client, cli.serial.as_deref(), true)?,
                 Commands::ExecOut { command } => {
-                    command::exec::run(&mut client, cli.serial.as_deref(), command).await?
+                    command::exec::run(&mut client, cli.serial.as_deref(), command)?
                 }
                 Commands::KillServer => {
-                    let data = client.host_command("host:kill").await?;
+                    let data = client.host_command("host:kill")?;
                     print!("{}", String::from_utf8_lossy(&data));
                 }
                 Commands::Server | Commands::UsbTest => unreachable!(),

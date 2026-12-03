@@ -11,9 +11,9 @@ use crate::device::state::ConnectionKind;
 /// `"List of devices attached\n"` header is always emitted (even with zero
 /// devices — adb prints just the header line then), followed by one
 /// `"<serial>\t<state>\n"` row per device.
-pub async fn render_device_list(manager: &DeviceManager) -> String {
+pub fn render_device_list(manager: &DeviceManager) -> String {
     let mut out = String::from("List of devices attached\n");
-    for d in manager.list().await {
+    for d in manager.list() {
         out.push_str(&format!("{}\t{}\n", d.serial, d.state.as_str()));
     }
     out
@@ -22,9 +22,9 @@ pub async fn render_device_list(manager: &DeviceManager) -> String {
 /// Render the `host:devices-l` long listing: each row gains a transport-kind
 /// column (`usb` / `tcp`) so a client can tell USB from wireless devices
 /// without guessing from the serial format.
-pub async fn render_device_list_long(manager: &DeviceManager) -> String {
+pub fn render_device_list_long(manager: &DeviceManager) -> String {
     let mut out = String::from("List of devices attached\n");
-    for d in manager.list().await {
+    for d in manager.list() {
         let kind = match d.kind {
             ConnectionKind::Usb => "usb",
             ConnectionKind::Tcp => "tcp",

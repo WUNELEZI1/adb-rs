@@ -4,8 +4,8 @@
 use std::process::Command;
 
 use crate::error::{Context, Result};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 
 use crate::server::ADB_SERVER_PORT;
 use crate::server::packet::{encode_local, read_local_message};
@@ -21,8 +21,8 @@ impl AdbClient {
     /// `debug` is forwarded to the spawned server child as `RUST_LOG` so the
     /// device-side USB/handshake logs are visible when `--debug` is passed to
     /// the client command.
-    pub async fn connect(debug: bool) -> Result<Self> {
-        let stream = match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).await {
+    pub fn connect(debug: bool) -> Result<Self> {
+        let stream = match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)) {
             Ok(s) => s,
             Err(_) => {
                 let exe = std::env::current_exe().context("locate current executable")?;
@@ -51,14 +51,14 @@ impl AdbClient {
                 let mut last = None;
                 let mut connected = None;
                 for _ in 0..25 {
-                    match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).await {
+                    match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)) {
                         Ok(s) => {
                             connected = Some(s);
                             break;
                         }
                         Err(e) => {
                             last = Some(e);
-                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                            std::thread::sleep(std::time::Duration::from_millis(200));
                         }
                     }
                 }
@@ -77,26 +77,26 @@ impl AdbClient {
         // Our client and Google's adb speak subtly different streams; talking to
         // the wrong daemon produces confusing "early eof" errors and misattributed
         // `devices` output. We probe a service only `adb-rs` answers.
-        client.ensure_our_server().await?;
+        client.ensure_our_server()?;
         Ok(client)
     }
 
     /// Confirm the connected daemon is `adb-rs` (not a foreign adb daemon).
-    async fn ensure_our_server(&mut self) -> Result<()> {
+    fn ensure_our_server(&mut self) -> Result<()> {
         let stream = self.stream.as_mut().unwrap();
-        stream.write_all(&encode_local(b"host:adb-rs")).await?;
-        stream.flush().await?;
+        stream.write_all(&encode_local(b"host:adb-rs"))?;
+        stream.flush()?;
         let mut status = [0u8; 4];
-        stream.read_exact(&mut status).await.context(
+        stream.read_exact(&mut status).context(
             "the daemon on port 5037 closed the connection — another adb daemon \
              (adb.exe) is likely occupying it",
         )?;
         if &status == b"OKAY" {
             // Our server answered the probe; consume its payload and continue.
-            let _ = read_local_message(stream).await;
+            let _ = read_local_message(stream);
             Ok(())
         } else if &status == b"FAIL" {
-            let _ = read_local_message(stream).await;
+            let _ = read_local_message(stream);
             #[cfg(windows)]
             let hint = "adb kill-server 或 taskkill /F /IM adb.exe";
             #[cfg(not(windows))]
@@ -112,11 +112,11 @@ impl AdbClient {
     }
 
     /// Send a `host:` command and return the OKAY payload (or fail).
-    pub async fn host_command(&mut self, service: &str) -> Result<Vec<u8>> {
+    pub fn host_command(&mut self, service: &str) -> Result<Vec<u8>> {
         let stream = self.stream.as_mut().unwrap();
-        stream.write_all(&encode_local(service.as_bytes())).await?;
-        stream.flush().await?;
-        let (ok, data) = read_status(stream).await?;
+        stream.write_all(&encode_local(service.as_bytes()))?;
+        stream.flush()?;
+        let (ok, data) = read_status(stream)?;
         if !ok {
             crate::bail!("adb: {}", String::from_utf8_lossy(&data));
         }
@@ -125,21 +125,19 @@ impl AdbClient {
 
     /// Select a device transport. After this, the socket expects exactly one
     /// device-service message, then switches to raw device streaming.
-    pub async fn transport(&mut self, serial: &str) -> Result<()> {
+    pub fn transport(&mut self, serial: &str) -> Result<()> {
         let stream = self.stream.as_mut().unwrap();
-        stream
-            .write_all(&encode_local(format!("host:transport:{serial}").as_bytes()))
-            .await?;
-        stream.flush().await?;
+        stream.write_all(&encode_local(format!("host:transport:{serial}").as_bytes()))?;
+        stream.flush()?;
         let mut s = [0u8; 4];
         stream
             .read_exact(&mut s)
-            .await
+
             .context("adb server closed the connection unexpectedly (is another adb daemon occupying port 5037?)")?;
         if &s == b"OKAY" {
             Ok(())
         } else if &s == b"FAIL" {
-            let msg = read_local_message(stream).await?;
+            let msg = read_local_message(stream)?;
             crate::bail!("adb: {}", String::from_utf8_lossy(&msg))
         } else {
             crate::bail!("adb: bad status from server")
@@ -148,10 +146,10 @@ impl AdbClient {
 
     /// Send the device-service request (after [`transport`]). The socket then
     /// carries raw device bytes.
-    pub async fn open_device_service(&mut self, service: &str) -> Result<()> {
+    pub fn open_device_service(&mut self, service: &str) -> Result<()> {
         let stream = self.stream.as_mut().unwrap();
-        stream.write_all(&encode_local(service.as_bytes())).await?;
-        stream.flush().await?;
+        stream.write_all(&encode_local(service.as_bytes()))?;
+        stream.flush()?;
         Ok(())
     }
 
@@ -162,17 +160,17 @@ impl AdbClient {
 }
 
 /// Read a 4-byte status (`OKAY`/`FAIL`) and, for OKAY, the following payload.
-async fn read_status(stream: &mut TcpStream) -> Result<(bool, Vec<u8>)> {
+fn read_status(stream: &mut TcpStream) -> Result<(bool, Vec<u8>)> {
     let mut s = [0u8; 4];
     stream
         .read_exact(&mut s)
-        .await
+
         .context("adb server closed the connection unexpectedly (is another adb daemon occupying port 5037?)")?;
     if &s == b"OKAY" {
-        let data = read_local_message(stream).await?;
+        let data = read_local_message(stream)?;
         Ok((true, data))
     } else if &s == b"FAIL" {
-        let data = read_local_message(stream).await?;
+        let data = read_local_message(stream)?;
         Ok((false, data))
     } else {
         crate::bail!("adb: bad status {:?}", s)

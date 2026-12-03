@@ -4,22 +4,19 @@
 //! `restarting in TCP mode port: 5555`).
 
 use crate::error::Result;
+use std::io::Read;
 use std::io::Write;
-use tokio::io::AsyncReadExt;
 
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
 
-pub async fn run(client: &mut AdbClient, serial: Option<&str>, port: u16) -> Result<()> {
-    let serial = resolve_serial(client, serial).await?;
-    client.transport(&serial).await?;
-    client.open_device_service(&format!("tcpip:{port}")).await?;
+pub fn run(client: &mut AdbClient, serial: Option<&str>, port: u16) -> Result<()> {
+    let serial = resolve_serial(client, serial)?;
+    client.transport(&serial)?;
+    client.open_device_service(&format!("tcpip:{port}"))?;
     let mut stream = client.take_stream();
     let mut buf = [0u8; 4096];
-    let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf))
-        .await
-        .unwrap_or(Ok(0))
-        .unwrap_or(0);
+    let n = stream.read(&mut buf).unwrap_or(0);
     print!("{}", String::from_utf8_lossy(&buf[..n]));
     let _ = std::io::stdout().flush();
     Ok(())

@@ -1,28 +1,26 @@
 //! `adb exec-out <command>` — run a command and stream raw binary output.
 
 use crate::error::Result;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::io::{Read, Write};
 
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
 use crate::protocol::exec::exec_service;
 
-pub async fn run(client: &mut AdbClient, serial: Option<&str>, command: Vec<String>) -> Result<()> {
-    let serial = resolve_serial(client, serial).await?;
-    client.transport(&serial).await?;
-    client
-        .open_device_service(&exec_service(&command.join(" ")))
-        .await?;
+pub fn run(client: &mut AdbClient, serial: Option<&str>, command: Vec<String>) -> Result<()> {
+    let serial = resolve_serial(client, serial)?;
+    client.transport(&serial)?;
+    client.open_device_service(&exec_service(&command.join(" ")))?;
     let stream = client.take_stream();
-    let (mut cr, _cw) = stream.into_split();
-    let mut stdout = tokio::io::stdout();
+    let mut cr = stream;
+    let mut stdout = std::io::stdout();
     let mut buf = [0u8; 8192];
     loop {
-        match cr.read(&mut buf).await {
+        match cr.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                stdout.write_all(&buf[..n]).await?;
-                stdout.flush().await?;
+                stdout.write_all(&buf[..n])?;
+                stdout.flush()?;
             }
         }
     }

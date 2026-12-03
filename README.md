@@ -20,8 +20,8 @@
 | 日志 | **自研**：`src/log.rs`（四档宏，stderr 输出） |
 | hex 编解码 | **自研**：`src/utils/hex.rs` |
 | 协议 / 传输 / server | 本仓库源码 |
+| 并发原语（有界通道 / oneshot / Notify / 双向管道） | **自研**：`src/rt.rs`（`Mutex + Condvar`，约 260 行，替代 tokio） |
 | **密码学**（RSA/SHA1/PKCS#1/PKCS#8） | 使用成熟 crate（`rsa`/`sha1`/`pkcs1`/`pkcs8`/`crypto-bigint`/`rand`） |
-| 异步运行时 | `tokio`（**待替换**，见「已知限制」） |
 
 ## 命令
 
@@ -78,12 +78,19 @@ cargo +nightly test  --target i686-pc-windows-gnu
 | `src/client.rs` | client：自动拉起 server 并转发 host/device 服务 |
 | `src/command/` | 各 CLI 子命令实现 |
 | `src/error.rs` / `src/log.rs` / `src/utils/hex.rs` | 自研错误层 / 日志 / hex |
+| `src/rt.rs` | 自研并发原语：有界 mpsc、oneshot、Notify、双向内存管道（替代 tokio） |
 | `src/i18n.rs` | CLI 输出国际化 |
+
+## 并发模型
+
+全仓为**同步阻塞**实现，无异步运行时：
+
+- 每个设备连接一个 actor 线程；设备字节、控制命令、流写入合并为**单一事件队列**
+  （替代 `select!`），`src/rt.rs` 提供有界通道 / oneshot / Notify / 双向管道。
+- server 为 thread-per-connection；accept 用非阻塞 + 50ms 轮询以响应 `kill-server`。
+- 端口转发（forward）用 `stop` 标志 + 轮询退出，替代线程无法 `abort` 的限制。
 
 ## 已知限制
 
-- **异步运行时仍是 `tokio`**：全仓 401 处 `.await`、8 处 `select!`、19 处 `spawn`，
-  同步化是一次独立的大重构（涉及 actor、server 并发、`duplex` 内存流、超时语义），
-  尚未完成。其余依赖均已自研或属于允许的密码学范畴。
 - server 默认监听 `127.0.0.1:5037`，与 Google adb 互斥；若端口被占用，请先 `adb kill-server`。
 - 无 Windows 真机时只能用 wine 验证到「可运行 + 枚举路径不崩」，USB 实际收发需真机。

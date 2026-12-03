@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::Result;
-use tokio::sync::{Mutex, Notify};
+use crate::rt::Notify;
+use std::sync::Mutex;
 
 use crate::auth::AuthKey;
 use crate::device::state::{ConnectionKind, DeviceState};
@@ -56,20 +57,19 @@ impl DeviceManager {
 
     /// Return the serial of the first device matching `kind` (or any device
     /// when `kind` is `None`) that is in the `device` (online) state.
-    pub async fn first_matching(&self, kind: Option<ConnectionKind>) -> Option<String> {
+    pub fn first_matching(&self, kind: Option<ConnectionKind>) -> Option<String> {
         self.list()
-            .await
             .into_iter()
             .find(|d| d.state == DeviceState::Online && kind.is_none_or(|k| d.kind == k))
             .map(|d| d.serial)
     }
 
-    pub async fn list(&self) -> Vec<ManagedDevice> {
-        self.inner.lock().await.values().cloned().collect()
+    pub fn list(&self) -> Vec<ManagedDevice> {
+        self.inner.lock().unwrap().values().cloned().collect()
     }
 
-    pub async fn get(&self, serial: &str) -> Option<DeviceConnection> {
-        let guard = self.inner.lock().await;
+    pub fn get(&self, serial: &str) -> Option<DeviceConnection> {
+        let guard = self.inner.lock().unwrap();
         if let Some(d) = guard.get(serial) {
             return Some(d.connection.clone());
         }
@@ -85,20 +85,20 @@ impl DeviceManager {
         None
     }
 
-    pub async fn remove(&self, serial: &str) {
-        self.inner.lock().await.remove(serial);
+    pub fn remove(&self, serial: &str) {
+        self.inner.lock().unwrap().remove(serial);
         self.changed.notify_waiters();
     }
 
     /// Connect to a TCP device and register it under `<ip>:<port>`.
-    pub async fn connect_tcp(&self, addr: SocketAddr) -> Result<()> {
+    pub fn connect_tcp(&self, addr: SocketAddr) -> Result<()> {
         let serial = format!("{}:{}", addr.ip(), addr.port());
-        if self.inner.lock().await.contains_key(&serial) {
+        if self.inner.lock().unwrap().contains_key(&serial) {
             crate::bail!("already connected to {serial}");
         }
-        let conn = connect_tcp(addr, self.auth.clone()).await?;
-        self.wait_ready(conn.clone(), &serial).await?;
-        self.inner.lock().await.insert(
+        let conn = connect_tcp(addr, self.auth.clone())?;
+        self.wait_ready(conn.clone(), &serial)?;
+        self.inner.lock().unwrap().insert(
             serial.clone(),
             ManagedDevice {
                 serial,
@@ -122,8 +122,8 @@ impl DeviceManager {
     }
 
     /// Discover USB devices and reconcile the managed set (hotplug).
-    pub async fn refresh_usb(&self) -> Result<()> {
-        let discovered = discover_usb().await?;
+    pub fn refresh_usb(&self) -> Result<()> {
+        let discovered = discover_usb()?;
         let present_serials: Vec<String> = discovered.iter().map(Self::usb_serial).collect();
 
         // Snapshot the USB serials before reconciliation so we can tell whether
@@ -131,7 +131,7 @@ impl DeviceManager {
         // change — otherwise `track-devices` would re-emit the (identical)
         // list every 3s and `wait-for-*` would be woken spuriously.
         let before: std::collections::HashSet<String> = {
-            let guard = self.inner.lock().await;
+            let guard = self.inner.lock().unwrap();
             guard
                 .values()
                 .filter(|d| d.kind == ConnectionKind::Usb)
@@ -141,7 +141,7 @@ impl DeviceManager {
 
         // Drop USB devices that are no longer attached.
         {
-            let mut guard = self.inner.lock().await;
+            let mut guard = self.inner.lock().unwrap();
             let stale: Vec<String> = guard
                 .iter()
                 .filter(|(_, d)| {
@@ -161,7 +161,7 @@ impl DeviceManager {
             let serials: Vec<String> = self
                 .inner
                 .lock()
-                .await
+                .unwrap()
                 .iter()
                 .filter(|(_, d)| d.kind == ConnectionKind::Usb)
                 .map(|(s, _)| s.clone())
@@ -170,14 +170,14 @@ impl DeviceManager {
                 let conn = self
                     .inner
                     .lock()
-                    .await
+                    .unwrap()
                     .get(&serial)
                     .map(|d| d.connection.clone());
                 if let Some(conn) = conn
-                    && !conn.ping().await
+                    && !conn.ping()
                 {
                     warn!("USB device {serial} actor is dead; removing");
-                    self.inner.lock().await.remove(&serial);
+                    self.inner.lock().unwrap().remove(&serial);
                 }
             }
         }
@@ -197,14 +197,14 @@ impl DeviceManager {
                 .push(dev);
         }
         for (serial, candidates) in by_serial {
-            if self.inner.lock().await.contains_key(&serial) {
+            if self.inner.lock().unwrap().contains_key(&serial) {
                 continue;
             }
             let mut connected = None;
             for dev in candidates {
-                match connect_usb_device(dev, self.auth.clone()).await {
+                match connect_usb_device(dev, self.auth.clone()) {
                     Ok((conn, real_serial)) => {
-                        if self.wait_ready(conn.clone(), &serial).await.is_ok() {
+                        if self.wait_ready(conn.clone(), &serial).is_ok() {
                             connected = Some((conn, real_serial));
                             break;
                         }
@@ -215,7 +215,7 @@ impl DeviceManager {
                 }
             }
             if let Some((conn, real_serial)) = connected {
-                self.inner.lock().await.insert(
+                self.inner.lock().unwrap().insert(
                     serial.clone(),
                     ManagedDevice {
                         // Display/select by the *real* serial number; the map key
@@ -235,7 +235,7 @@ impl DeviceManager {
         // USB set actually changed (a TCP connect/disconnect notifies on its
         // own path).
         let after: std::collections::HashSet<String> = {
-            let guard = self.inner.lock().await;
+            let guard = self.inner.lock().unwrap();
             guard
                 .values()
                 .filter(|d| d.kind == ConnectionKind::Usb)
@@ -248,17 +248,16 @@ impl DeviceManager {
         Ok(())
     }
 
-    async fn wait_ready(&self, conn: DeviceConnection, serial: &str) -> Result<()> {
+    fn wait_ready(&self, conn: DeviceConnection, serial: &str) -> Result<()> {
         // 60s: comfortably covers first-time pairing (after we present our
         // public key the device waits for the user to tap "Allow" in the USB
         // debugging dialog), while still bounding a truly silent device.
-        match tokio::time::timeout(Duration::from_secs(60), conn.wait_ready()).await {
-            Ok(()) => Ok(()),
-            Err(_) => {
-                warn!("device {serial} did not complete handshake in time");
-                self.inner.lock().await.remove(serial);
-                crate::bail!("device {serial} handshake timeout")
-            }
+        if conn.wait_ready_timeout(Duration::from_secs(60)) {
+            Ok(())
+        } else {
+            warn!("device {serial} did not complete handshake in time");
+            self.inner.lock().unwrap().remove(serial);
+            crate::bail!("device {serial} handshake timeout")
         }
     }
 
@@ -271,19 +270,20 @@ impl DeviceManager {
     /// log output — alive after a Ctrl-C.
     pub fn start_monitor(&self, shutdown: Arc<Notify>) {
         let dm = self.clone();
-        tokio::spawn(async move {
+        std::thread::spawn(move || {
             loop {
-                tokio::select! {
-                    res = dm.refresh_usb() => {
-                        if let Err(e) = res {
-                            warn!("usb refresh error: {e:#}");
-                        }
-                    }
-                    _ = shutdown.notified() => break,
+                if shutdown.is_set() {
+                    break;
                 }
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(3)) => {}
-                    _ = shutdown.notified() => break,
+                if let Err(e) = dm.refresh_usb() {
+                    warn!("usb refresh error: {e:#}");
+                }
+                // 分段休眠，便于及时响应 shutdown（每 100ms 检查一次）。
+                for _ in 0..30 {
+                    if shutdown.is_set() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
                 }
             }
         });

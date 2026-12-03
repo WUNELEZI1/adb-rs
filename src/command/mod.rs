@@ -24,11 +24,11 @@ use crate::error::Result;
 use crate::client::AdbClient;
 
 /// Resolve the target device serial: explicit `-s`, else a single online device.
-pub async fn resolve_serial(client: &mut AdbClient, specified: Option<&str>) -> Result<String> {
+pub fn resolve_serial(client: &mut AdbClient, specified: Option<&str>) -> Result<String> {
     if let Some(s) = specified {
         return Ok(s.to_string());
     }
-    let data = client.host_command("host:devices").await?;
+    let data = client.host_command("host:devices")?;
     let text = String::from_utf8_lossy(&data);
     let online: Vec<String> = text
         .lines()

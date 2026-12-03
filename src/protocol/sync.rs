@@ -9,32 +9,30 @@
 //! the wire. The client never reads a response for chunk (`DATA`) requests — the
 //! server replies with a single `OKAY` only after the final `DONE`.
 //!
-//! The functions are generic over any `AsyncRead + AsyncWrite` so they can be
+//! The functions are generic over any `Read + Write` so they can be
 //! unit-tested against an in-memory pipe rather than a real device socket.
 
 use crate::error::Result;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use std::io::{Read, Write};
 
 /// Write a sync header + payload.
-pub(crate) async fn sync_write<S: AsyncWrite + Unpin>(
+pub(crate) fn sync_write<S: Write + Unpin>(
     stream: &mut S,
     id: &[u8; 4],
     data: &[u8],
 ) -> Result<()> {
     let len = u32::try_from(data.len())
         .map_err(|_| crate::anyhow!("sync payload exceeds u32 length: {}", data.len()))?;
-    stream.write_all(id).await?;
-    stream.write_all(&len.to_le_bytes()).await?;
-    stream.write_all(data).await?;
+    stream.write_all(id)?;
+    stream.write_all(&len.to_le_bytes())?;
+    stream.write_all(data)?;
     Ok(())
 }
 
 /// Read a sync header, returning the 4-byte ID and payload length.
-pub(crate) async fn sync_read_header<S: AsyncRead + Unpin>(
-    stream: &mut S,
-) -> Result<([u8; 4], u32)> {
+pub(crate) fn sync_read_header<S: Read + Unpin>(stream: &mut S) -> Result<([u8; 4], u32)> {
     let mut h = [0u8; 8];
-    stream.read_exact(&mut h).await?;
+    stream.read_exact(&mut h)?;
     let mut id = [0u8; 4];
     id.copy_from_slice(&h[0..4]);
     let len = u32::from_le_bytes(h[4..8].try_into().unwrap());
@@ -46,10 +44,7 @@ pub(crate) async fn sync_read_header<S: AsyncRead + Unpin>(
 /// `n` comes from a device-supplied length field. A hostile or buggy device
 /// could claim a huge length (e.g. `0xFFFFFFFF`) and cause a multi-GiB
 /// allocation, so we refuse anything over [`SYNC_READ_MAX`].
-pub(crate) async fn sync_read_exact<S: AsyncRead + Unpin>(
-    stream: &mut S,
-    n: usize,
-) -> Result<Vec<u8>> {
+pub(crate) fn sync_read_exact<S: Read + Unpin>(stream: &mut S, n: usize) -> Result<Vec<u8>> {
     const SYNC_READ_MAX: usize = 16 * 1024 * 1024;
     if n > SYNC_READ_MAX {
         bail!(
@@ -60,7 +55,7 @@ pub(crate) async fn sync_read_exact<S: AsyncRead + Unpin>(
     }
     let mut buf = vec![0u8; n];
     if n > 0 {
-        stream.read_exact(&mut buf).await?;
+        stream.read_exact(&mut buf)?;
     }
     Ok(buf)
 }
@@ -107,33 +102,27 @@ impl DirEntry {
 }
 
 /// Stat a remote path. Returns mode/size/mtime.
-pub async fn sync_stat<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
-    path: &str,
-) -> Result<FileStat> {
-    sync_write(stream, b"STAT", path.as_bytes()).await?;
-    let (id, len) = sync_read_header(stream).await?;
+pub fn sync_stat<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<FileStat> {
+    sync_write(stream, b"STAT", path.as_bytes())?;
+    let (id, len) = sync_read_header(stream)?;
     if &id != b"STAT" {
         bail!("sync_stat: expected STAT reply, got {id:?}");
     }
-    let body = sync_read_exact(stream, len as usize).await?;
+    let body = sync_read_exact(stream, len as usize)?;
     parse_stat(&body)
 }
 
 /// List a remote directory. Returns one [`DirEntry`] per child (`.` and `..`
 /// are filtered out by most devices, but we drop them defensively too).
-pub async fn sync_list<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
-    path: &str,
-) -> Result<Vec<DirEntry>> {
-    sync_write(stream, b"LIST", path.as_bytes()).await?;
+pub fn sync_list<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<Vec<DirEntry>> {
+    sync_write(stream, b"LIST", path.as_bytes())?;
     let mut out = Vec::new();
     loop {
-        let (id, len) = sync_read_header(stream).await?;
+        let (id, len) = sync_read_header(stream)?;
         match &id {
             b"DONE" => break,
             b"DENT" => {
-                let body = sync_read_exact(stream, len as usize).await?;
+                let body = sync_read_exact(stream, len as usize)?;
                 let entry = parse_dent(&body)?;
                 if entry.name != "." && entry.name != ".." {
                     out.push(entry);
@@ -146,8 +135,8 @@ pub async fn sync_list<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// Send `QUIT` to gracefully close the `sync:` session.
-pub async fn sync_quit<S: AsyncWrite + Unpin>(stream: &mut S) -> Result<()> {
-    sync_write(stream, b"QUIT", &[]).await
+pub fn sync_quit<S: Write + Unpin>(stream: &mut S) -> Result<()> {
+    sync_write(stream, b"QUIT", &[])
 }
 
 /// Parse the 12-byte `STAT` payload: mode (LE), size (LE), mtime (LE).
@@ -246,19 +235,19 @@ mod tests {
         assert!(parse_dent(&b).is_err());
     }
 
-    #[tokio::test]
-    async fn stat_roundtrip_over_pipe() {
+    #[test]
+    fn stat_roundtrip_over_pipe() {
         // Build a fake device response on an in-memory pipe and ensure
         // sync_stat parses it.
-        let (mut client, mut dev) = tokio::io::duplex(1024);
-        let dev_task = tokio::spawn(async move {
+        let (mut client, mut dev) = crate::rt::duplex(1024);
+        let dev_task = std::thread::spawn(move || {
             // Read the STAT request (id + len + path) and echo a STAT reply.
             // The wire length is little-endian (AOSP SYNC.TXT).
             let mut h = [0u8; 8];
-            dev.read_exact(&mut h).await.unwrap();
+            dev.read_exact(&mut h).unwrap();
             let len = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
             let mut path = vec![0u8; len];
-            dev.read_exact(&mut path).await.unwrap();
+            dev.read_exact(&mut path).unwrap();
             assert_eq!(&path, b"/data/local/tmp");
             // Reply: id STAT, len 12, body(mode,size,mtime).
             let mut reply = vec![0u8; 8 + 12];
@@ -267,12 +256,12 @@ mod tests {
             reply[8..12].copy_from_slice(&0o100644u32.to_le_bytes());
             reply[12..16].copy_from_slice(&42u32.to_le_bytes());
             reply[16..20].copy_from_slice(&9u32.to_le_bytes());
-            dev.write_all(&reply).await.unwrap();
+            dev.write_all(&reply).unwrap();
         });
-        let st = sync_stat(&mut client, "/data/local/tmp").await.unwrap();
+        let st = sync_stat(&mut client, "/data/local/tmp").unwrap();
         assert_eq!(st.mode, 0o100644);
         assert_eq!(st.size, 42);
         assert_eq!(st.mtime, 9);
-        dev_task.await.unwrap();
+        dev_task.join().unwrap();
     }
 }

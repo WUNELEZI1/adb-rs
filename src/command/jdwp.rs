@@ -5,19 +5,19 @@
 //! updated). We print whatever arrives until the link closes.
 
 use crate::error::Result;
-use tokio::io::AsyncReadExt;
+use std::io::Read;
 
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
 
-pub async fn run(client: &mut AdbClient, serial: Option<&str>) -> Result<()> {
-    let serial = resolve_serial(client, serial).await?;
-    client.transport(&serial).await?;
-    client.open_device_service("jdwp").await?;
+pub fn run(client: &mut AdbClient, serial: Option<&str>) -> Result<()> {
+    let serial = resolve_serial(client, serial)?;
+    client.transport(&serial)?;
+    client.open_device_service("jdwp")?;
     let mut stream = client.take_stream();
     let mut buf = [0u8; 4096];
     loop {
-        match stream.read(&mut buf).await {
+        match stream.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => print!("{}", String::from_utf8_lossy(&buf[..n])),
         }

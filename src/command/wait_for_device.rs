@@ -20,22 +20,22 @@ pub enum WaitKind {
     Local,
 }
 
-pub async fn run(client: &mut AdbClient, kind: WaitKind, timeout: Option<Duration>) -> Result<()> {
-    let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
+pub fn run(client: &mut AdbClient, kind: WaitKind, timeout: Option<Duration>) -> Result<()> {
+    let deadline = timeout.map(|t| std::time::Instant::now() + t);
     loop {
         if let Some(d) = deadline
-            && tokio::time::Instant::now() >= d
+            && std::time::Instant::now() >= d
         {
             crate::bail!("timeout waiting for device");
         }
-        let hit = match client.host_command("host:devices-l").await {
+        let hit = match client.host_command("host:devices-l") {
             Ok(data) => {
                 let text = String::from_utf8_lossy(&data);
                 match_kind_long(&text, kind)
             }
             // Fall back to the plain listing (serial-format heuristic).
             Err(_) => {
-                let data = client.host_command("host:devices").await?;
+                let data = client.host_command("host:devices")?;
                 let text = String::from_utf8_lossy(&data);
                 match_kind_fallback(&text, kind)
             }
@@ -43,7 +43,7 @@ pub async fn run(client: &mut AdbClient, kind: WaitKind, timeout: Option<Duratio
         if hit {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        std::thread::sleep(Duration::from_millis(500));
     }
 }
 

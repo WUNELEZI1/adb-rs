@@ -23,7 +23,7 @@ pub enum ForwardArgs {
     },
 }
 
-pub async fn run(client: &mut AdbClient, args: &ForwardArgs) -> Result<()> {
+pub fn run(client: &mut AdbClient, args: &ForwardArgs) -> Result<()> {
     let service = match args {
         ForwardArgs::List => "host:list-forward".to_string(),
         ForwardArgs::Remove(local) => format!("host:forward:remove:{local}"),
@@ -37,7 +37,7 @@ pub async fn run(client: &mut AdbClient, args: &ForwardArgs) -> Result<()> {
             format!("host:forward:{bind}{local};{remote}")
         }
     };
-    let data = client.host_command(&service).await?;
+    let data = client.host_command(&service)?;
     let text = String::from_utf8_lossy(&data);
     if matches!(args, ForwardArgs::List) {
         print!("List of forward connections\n{text}");

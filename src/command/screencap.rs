@@ -3,17 +3,17 @@
 //! `screencap-<unix-ts>.png`).
 
 use crate::error::{Context, Result};
+use std::fs::File;
+use std::io::{Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::fs::File;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
 
-pub async fn run(client: &mut AdbClient, serial: Option<&str>, out: Option<&str>) -> Result<()> {
-    let serial = resolve_serial(client, serial).await?;
-    client.transport(&serial).await?;
-    client.open_device_service("exec:screencap -p").await?;
+pub fn run(client: &mut AdbClient, serial: Option<&str>, out: Option<&str>) -> Result<()> {
+    let serial = resolve_serial(client, serial)?;
+    client.transport(&serial)?;
+    client.open_device_service("exec:screencap -p")?;
     let mut stream = client.take_stream();
 
     let path = match out {
@@ -26,19 +26,19 @@ pub async fn run(client: &mut AdbClient, serial: Option<&str>, out: Option<&str>
                 .unwrap_or(0)
         ),
     };
-    let mut file = File::create(&path).await.context("create output file")?;
+    let mut file = File::create(&path).context("create output file")?;
     let mut buf = [0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
-        match stream.read(&mut buf).await {
+        match stream.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                file.write_all(&buf[..n]).await?;
+                file.write_all(&buf[..n])?;
                 total += n as u64;
             }
         }
     }
-    file.flush().await?;
+    file.flush()?;
     println!("saved {total} bytes to {path}");
     Ok(())
 }

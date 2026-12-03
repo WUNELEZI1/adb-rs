@@ -11,9 +11,6 @@ name = "adb-rs"
 path = "src/main.rs"
 
 [dependencies]
-# Async runtime（阶段 3 将移除，当前仍在迁移中）
-tokio = { version = "1", features = ["full"] }
-
 # RSA authentication. Pinned to the 0.10.0 release candidate (latest line; no
 # stable 0.10 yet). Default features (`std` + `encoding`) bring in pkcs1/pkcs8/
 # spki for DER support. SHA1 signing does NOT need an rsa feature: `SigningKey`

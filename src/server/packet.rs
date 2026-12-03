@@ -9,8 +9,8 @@
 use std::io;
 use std::str::from_utf8;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 
 /// Encode a length-prefixed local-protocol message.
 pub fn encode_local(payload: &[u8]) -> Vec<u8> {
@@ -20,23 +20,23 @@ pub fn encode_local(payload: &[u8]) -> Vec<u8> {
 }
 
 /// Read one length-prefixed local-protocol message.
-pub async fn read_local_message(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+pub fn read_local_message(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
     let mut len_buf = [0u8; 4];
-    stream.read_exact(&mut len_buf).await?;
+    stream.read_exact(&mut len_buf)?;
     let text = from_utf8(&len_buf)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad length prefix"))?;
     let len = usize::from_str_radix(text, 16)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad length prefix"))?;
     let mut payload = vec![0u8; len];
-    stream.read_exact(&mut payload).await?;
+    stream.read_exact(&mut payload)?;
     Ok(payload)
 }
 
 /// Write `OKAY` followed by a length-prefixed payload.
-pub async fn write_okay_data(stream: &mut TcpStream, data: &[u8]) -> io::Result<()> {
-    stream.write_all(b"OKAY").await?;
-    stream.write_all(&encode_local(data)).await?;
-    stream.flush().await
+pub fn write_okay_data(stream: &mut TcpStream, data: &[u8]) -> io::Result<()> {
+    stream.write_all(b"OKAY")?;
+    stream.write_all(&encode_local(data))?;
+    stream.flush()
 }
 
 /// Build a `FAIL` status frame with a length-prefixed error payload.

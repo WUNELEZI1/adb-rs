@@ -15,28 +15,23 @@ pub struct LsOpts {
     pub recursive: bool,
 }
 
-pub async fn run(
-    client: &mut AdbClient,
-    serial: Option<&str>,
-    remote: &str,
-    opts: LsOpts,
-) -> Result<()> {
-    let serial = resolve_serial(client, serial).await?;
-    client.transport(&serial).await?;
-    client.open_device_service("sync:").await?;
+pub fn run(client: &mut AdbClient, serial: Option<&str>, remote: &str, opts: LsOpts) -> Result<()> {
+    let serial = resolve_serial(client, serial)?;
+    client.transport(&serial)?;
+    client.open_device_service("sync:")?;
     let mut stream = client.take_stream();
-    list_recursive(&mut stream, remote, &opts, 0).await?;
-    let _ = sync_quit(&mut stream).await;
+    list_recursive(&mut stream, remote, &opts, 0)?;
+    let _ = sync_quit(&mut stream);
     Ok(())
 }
 
-async fn list_recursive<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+fn list_recursive<S: std::io::Read + std::io::Write + Unpin>(
     stream: &mut S,
     path: &str,
     opts: &LsOpts,
     depth: usize,
 ) -> Result<()> {
-    let entries = sync_list(stream, path).await?;
+    let entries = sync_list(stream, path)?;
     for entry in &entries {
         let child = format!("{}/{}", path.trim_end_matches('/'), entry.name);
         if opts.long {
@@ -50,7 +45,7 @@ async fn list_recursive<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
         }
         if opts.recursive && entry.is_dir() {
             println!("{}:", child);
-            Box::pin(list_recursive(stream, &child, opts, depth + 1)).await?;
+            list_recursive(stream, &child, opts, depth + 1)?;
         }
     }
     Ok(())

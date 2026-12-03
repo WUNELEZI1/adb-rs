@@ -4,9 +4,9 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::error::{Context, Result};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Notify;
+use crate::rt::Notify;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 
 use crate::device::DeviceManager;
 use crate::device::state::ConnectionKind;
@@ -21,8 +21,9 @@ use crate::transport::{DeviceConnection, StreamReader, StreamWriter};
 struct ForwardEntry {
     local_port: u16,
     remote_spec: String,
-    /// The accept-loop task; aborting it drops the listener.
-    handle: tokio::task::JoinHandle<()>,
+    /// 通知 accept 线程退出（同步线程无法 abort）。
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: std::thread::JoinHandle<()>,
 }
 
 /// Process-wide forward registry (the server is a single process, so a static
@@ -39,13 +40,13 @@ fn parse_local_port(spec: &str) -> Option<u16> {
 }
 
 /// Handle a single client connection for its entire lifetime.
-pub async fn handle_connection(
+pub fn handle_connection(
     mut stream: TcpStream,
     manager: DeviceManager,
     shutdown: Arc<Notify>,
 ) -> Result<()> {
     loop {
-        let msg = match read_local_message(&mut stream).await {
+        let msg = match read_local_message(&mut stream) {
             Ok(m) => m,
             Err(_) => break, // client disconnected
         };
@@ -55,7 +56,7 @@ pub async fn handle_connection(
         let host = match parse_host(&service) {
             Some(h) => h,
             None => {
-                stream.write_all(&encode_fail("unknown command")).await?;
+                stream.write_all(&encode_fail("unknown command"))?;
                 continue;
             }
         };
@@ -63,115 +64,121 @@ pub async fn handle_connection(
         match host {
             HostService::Version => {
                 // ADB protocol version (decimal 42 -> "002a").
-                write_okay_data(&mut stream, b"002a").await?;
+                write_okay_data(&mut stream, b"002a")?;
             }
             HostService::Devices => {
-                let list = render_device_list(&manager).await;
-                write_okay_data(&mut stream, list.as_bytes()).await?;
+                let list = render_device_list(&manager);
+                write_okay_data(&mut stream, list.as_bytes())?;
             }
             HostService::DevicesLong => {
-                let list = render_device_list_long(&manager).await;
-                write_okay_data(&mut stream, list.as_bytes()).await?;
+                let list = render_device_list_long(&manager);
+                write_okay_data(&mut stream, list.as_bytes())?;
             }
             HostService::TrackDevices => {
                 // Emit an initial OKAY (no payload); thereafter re-emit the
                 // device list on every change to the managed set until the
                 // client disconnects or the server shuts down.
-                stream.write_all(b"OKAY").await?;
-                stream.flush().await?;
-                let changed = manager.changed();
+                stream.write_all(b"OKAY")?;
+                stream.flush()?;
+                let mut last = render_device_list(&manager);
+                stream.write_all(last.as_bytes())?;
+                stream.flush()?;
+                // 同步版：每 150ms 比较一次设备列表，替代 Notify 唤醒。
                 loop {
-                    let list = render_device_list(&manager).await;
-                    stream.write_all(list.as_bytes()).await?;
-                    stream.flush().await?;
-                    tokio::select! {
-                        _ = shutdown.notified() => break,
-                        _ = changed.notified() => {}
+                    if shutdown.is_set() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    let now = render_device_list(&manager);
+                    if now != last {
+                        stream.write_all(now.as_bytes())?;
+                        stream.flush()?;
+                        last = now;
                     }
                 }
                 break;
             }
             HostService::Features => {
-                write_okay_data(&mut stream, features().as_bytes()).await?;
+                write_okay_data(&mut stream, features().as_bytes())?;
             }
             HostService::Connect(target) => {
-                handle_connect(&mut stream, &manager, &target).await?;
+                handle_connect(&mut stream, &manager, &target)?;
             }
             HostService::Disconnect(target) => {
-                handle_disconnect(&mut stream, &manager, &target).await?;
+                handle_disconnect(&mut stream, &manager, &target)?;
             }
             HostService::Kill => {
-                write_okay_data(&mut stream, b"OK").await?;
+                write_okay_data(&mut stream, b"OK")?;
                 // Wake every waiter (listener loop *and* the top-level task that
                 // owns the process) so the whole server terminates.
                 shutdown.notify_waiters();
                 break;
             }
             HostService::Transport(serial) => {
-                let conn = match manager.get(&serial).await {
+                let conn = match manager.get(&serial) {
                     Some(c) => c,
                     None => {
-                        stream.write_all(&encode_fail("device not found")).await?;
+                        stream.write_all(&encode_fail("device not found"))?;
                         continue;
                     }
                 };
-                stream.write_all(b"OKAY").await?;
-                let svc = read_local_message(&mut stream).await?;
+                stream.write_all(b"OKAY")?;
+                let svc = read_local_message(&mut stream)?;
                 let svc_str = String::from_utf8_lossy(&svc).to_string();
-                proxy_device(stream, &conn, &svc_str).await?;
+                proxy_device(stream, &conn, &svc_str)?;
                 break;
             }
             HostService::SerialService { serial, service } => {
-                let conn = match manager.get(&serial).await {
+                let conn = match manager.get(&serial) {
                     Some(c) => c,
                     None => {
-                        stream.write_all(&encode_fail("device not found")).await?;
+                        stream.write_all(&encode_fail("device not found"))?;
                         continue;
                     }
                 };
-                stream.write_all(b"OKAY").await?;
-                proxy_device(stream, &conn, &service).await?;
+                stream.write_all(b"OKAY")?;
+                proxy_device(stream, &conn, &service)?;
                 break;
             }
             HostService::TransportUsb => {
-                let serial = match first_device(&manager, ConnectionKind::Usb).await {
+                let serial = match first_device(&manager, ConnectionKind::Usb) {
                     Some(s) => s,
                     None => {
-                        stream.write_all(&encode_fail("no usb device")).await?;
+                        stream.write_all(&encode_fail("no usb device"))?;
                         continue;
                     }
                 };
-                let conn = manager.get(&serial).await.unwrap();
-                stream.write_all(b"OKAY").await?;
-                let svc = read_local_message(&mut stream).await?;
+                let conn = manager.get(&serial).unwrap();
+                stream.write_all(b"OKAY")?;
+                let svc = read_local_message(&mut stream)?;
                 let svc_str = String::from_utf8_lossy(&svc).to_string();
-                proxy_device(stream, &conn, &svc_str).await?;
+                proxy_device(stream, &conn, &svc_str)?;
                 break;
             }
             HostService::TransportLocal => {
-                let serial = match first_device(&manager, ConnectionKind::Tcp).await {
+                let serial = match first_device(&manager, ConnectionKind::Tcp) {
                     Some(s) => s,
                     None => {
-                        stream.write_all(&encode_fail("no tcp device")).await?;
+                        stream.write_all(&encode_fail("no tcp device"))?;
                         continue;
                     }
                 };
-                let conn = manager.get(&serial).await.unwrap();
-                stream.write_all(b"OKAY").await?;
-                let svc = read_local_message(&mut stream).await?;
+                let conn = manager.get(&serial).unwrap();
+                stream.write_all(b"OKAY")?;
+                let svc = read_local_message(&mut stream)?;
                 let svc_str = String::from_utf8_lossy(&svc).to_string();
-                proxy_device(stream, &conn, &svc_str).await?;
+                proxy_device(stream, &conn, &svc_str)?;
                 break;
             }
             HostService::Forward(spec) => {
-                handle_forward(&mut stream, &manager, &spec).await?;
+                handle_forward(&mut stream, &manager, &spec)?;
             }
             HostService::ListForward => {
                 let mut out = String::new();
                 for e in forwards().lock().unwrap().iter() {
                     out.push_str(&format!("any\ttcp:{}\t{}\n", e.local_port, e.remote_spec));
                 }
-                write_okay_data(&mut stream, out.as_bytes()).await?;
+                write_okay_data(&mut stream, out.as_bytes())?;
             }
             HostService::ForwardRemove(local) => {
                 // Idempotent remove: OKAY even if nothing matched, like adb.
@@ -179,24 +186,20 @@ pub async fn handle_connection(
                     let mut fwd = forwards().lock().unwrap();
                     if let Some(pos) = fwd.iter().position(|e| e.local_port == port) {
                         let e = fwd.remove(pos);
-                        e.handle.abort();
+                        stop_forward(e);
                     }
                 }
-                write_okay_data(&mut stream, b"OK").await?;
+                write_okay_data(&mut stream, b"OK")?;
             }
             HostService::ForwardRemoveAll => {
                 for e in forwards().lock().unwrap().drain(..) {
-                    e.handle.abort();
+                    stop_forward(e);
                 }
-                write_okay_data(&mut stream, b"OK").await?;
+                write_okay_data(&mut stream, b"OK")?;
             }
             HostService::GetState(serial) => {
-                let state = manager
-                    .get(&serial)
-                    .await
-                    .map(|_| "device")
-                    .unwrap_or("offline");
-                write_okay_data(&mut stream, state.as_bytes()).await?;
+                let state = manager.get(&serial).map(|_| "device").unwrap_or("offline");
+                write_okay_data(&mut stream, state.as_bytes())?;
             }
             HostService::WaitFor(kind) => {
                 // Server-side `host:wait-for-*`: block until a matching online
@@ -209,73 +212,62 @@ pub async fn handle_connection(
                     WaitForKind::Usb => Some(ConnectionKind::Usb),
                     WaitForKind::Local => Some(ConnectionKind::Tcp),
                 };
-                let changed = manager.changed();
                 loop {
-                    if manager.first_matching(conn_kind).await.is_some() {
-                        stream.write_all(b"OKAY").await?;
-                        stream.flush().await?;
+                    if manager.first_matching(conn_kind).is_some() {
+                        stream.write_all(b"OKAY")?;
+                        stream.flush()?;
                         break;
                     }
-                    tokio::select! {
-                        _ = shutdown.notified() => break,
-                        _ = changed.notified() => {}
+                    if shutdown.is_set() {
+                        break;
                     }
+                    std::thread::sleep(std::time::Duration::from_millis(150));
                 }
                 break;
             }
             HostService::Probe => {
                 // Identity probe: report that this is adb-rs so the client can
                 // reject a foreign adb daemon occupying port 5037.
-                write_okay_data(&mut stream, b"adb-rs").await?;
+                write_okay_data(&mut stream, b"adb-rs")?;
             }
         }
     }
     Ok(())
 }
 
-async fn handle_connect(
-    stream: &mut TcpStream,
-    manager: &DeviceManager,
-    target: &str,
-) -> Result<()> {
+fn handle_connect(stream: &mut TcpStream, manager: &DeviceManager, target: &str) -> Result<()> {
     let addr = parse_target_addr(target).context("invalid connect target")?;
-    match manager.connect_tcp(addr).await {
+    match manager.connect_tcp(addr) {
         Ok(()) => {
             let msg = format!("connected to {target}\n");
-            write_okay_data(stream, msg.as_bytes()).await?;
+            write_okay_data(stream, msg.as_bytes())?;
         }
         Err(e) => {
-            stream
-                .write_all(&encode_fail(&format!("failed to connect: {e}")))
-                .await?;
+            stream.write_all(&encode_fail(&format!("failed to connect: {e}")))?;
         }
     }
     Ok(())
 }
 
-async fn handle_disconnect(
-    stream: &mut TcpStream,
-    manager: &DeviceManager,
-    target: &str,
-) -> Result<()> {
+fn handle_disconnect(stream: &mut TcpStream, manager: &DeviceManager, target: &str) -> Result<()> {
     if target.is_empty() {
-        for d in manager.list().await {
+        for d in manager.list() {
             if d.kind == ConnectionKind::Tcp {
-                manager.remove(&d.serial).await;
+                manager.remove(&d.serial);
             }
         }
-        write_okay_data(stream, b"disconnected everything\n").await?;
+        write_okay_data(stream, b"disconnected everything\n")?;
     } else {
         let addr = parse_target_addr(target).context("invalid disconnect target")?;
         let serial = format!("{}:{}", addr.ip(), addr.port());
-        manager.remove(&serial).await;
+        manager.remove(&serial);
         let msg = format!("disconnected {target}\n");
-        write_okay_data(stream, msg.as_bytes()).await?;
+        write_okay_data(stream, msg.as_bytes())?;
     }
     Ok(())
 }
 
-async fn handle_forward(stream: &mut TcpStream, manager: &DeviceManager, spec: &str) -> Result<()> {
+fn handle_forward(stream: &mut TcpStream, manager: &DeviceManager, spec: &str) -> Result<()> {
     // `norebind:` forbids replacing an existing forward on the same local
     // port; a plain forward replaces it — matching AOSP `handle_forward_request`.
     let norebind = spec.strip_prefix("norebind:").is_some();
@@ -295,137 +287,148 @@ async fn handle_forward(stream: &mut TcpStream, manager: &DeviceManager, spec: &
     // The mutex is never held across an await point (MutexGuard is !Send).
     enum Rebind {
         None,
-        Handle(tokio::task::JoinHandle<()>),
+        Handle(
+            std::sync::Arc<std::sync::atomic::AtomicBool>,
+            std::thread::JoinHandle<()>,
+        ),
         Conflict,
     }
     let action = {
         let mut fwd = forwards().lock().unwrap();
         match fwd.iter().position(|e| e.local_port == local_port) {
             Some(_) if norebind => Rebind::Conflict,
-            Some(pos) => Rebind::Handle(fwd.remove(pos).handle),
+            Some(pos) => {
+                let e = fwd.remove(pos);
+                Rebind::Handle(e.stop, e.handle)
+            }
             None => Rebind::None,
         }
     };
     match action {
         Rebind::Conflict => {
-            stream
-                .write_all(&encode_fail(&format!(
-                    "cannot rebind: tcp:{local_port} is already forwarded"
-                )))
-                .await?;
+            stream.write_all(&encode_fail(&format!(
+                "cannot rebind: tcp:{local_port} is already forwarded"
+            )))?;
             return Ok(());
         }
         // Await the old task's exit: abort() only schedules cancellation; the
         // listener (and its port) is released when the task's future is
         // dropped, which JoinHandle::await guarantees.
-        Rebind::Handle(handle) => {
-            handle.abort();
-            let _ = handle.await;
+        Rebind::Handle(stop, handle) => {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = handle.join();
         }
         Rebind::None => {}
     }
 
-    let listener = match TcpListener::bind(("127.0.0.1", local_port)).await {
+    let listener = match TcpListener::bind(("127.0.0.1", local_port)) {
         Ok(l) => l,
         Err(e) => {
-            stream
-                .write_all(&encode_fail(&format!("cannot bind tcp:{local_port}: {e}")))
-                .await?;
+            stream.write_all(&encode_fail(&format!("cannot bind tcp:{local_port}: {e}")))?;
             return Ok(());
         }
     };
     let manager = manager.clone();
     let remote = remote.to_string();
     let fmt_remote = remote.clone();
-    let handle = tokio::spawn(async move {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_thread = stop.clone();
+    let handle = std::thread::spawn(move || {
+        let _ = listener.set_nonblocking(true);
         loop {
-            let (client, _) = match listener.accept().await {
-                Ok(x) => x,
-                Err(_) => break,
-            };
-            let m = manager.clone();
-            let rspec = remote.clone();
-            tokio::spawn(async move {
-                if let Err(e) = forward_connection(client, &m, &rspec).await {
-                    warn!("forward connection error: {e:#}");
+            if stop_thread.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            match listener.accept() {
+                Ok((client, _)) => {
+                    let _ = client.set_nonblocking(false);
+                    let m = manager.clone();
+                    let rspec = remote.clone();
+                    std::thread::spawn(move || {
+                        if let Err(e) = forward_connection(client, &m, &rspec) {
+                            warn!("forward connection error: {e:#}");
+                        }
+                    });
                 }
-            });
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(_) => break,
+            }
         }
     });
 
     forwards().lock().unwrap().push(ForwardEntry {
         local_port,
         remote_spec: fmt_remote.clone(),
+        stop,
         handle,
     });
 
     let msg = format!("0\tforward tcp:{local_port} ; {fmt_remote}\n");
-    write_okay_data(stream, msg.as_bytes()).await?;
+    write_okay_data(stream, msg.as_bytes())?;
     Ok(())
 }
 
-async fn forward_connection(
-    client: TcpStream,
-    manager: &DeviceManager,
-    remote_spec: &str,
-) -> Result<()> {
-    let serial = first_device_any(manager)
-        .await
-        .context("no device available for forward")?;
-    let conn = manager.get(&serial).await.context("device vanished")?;
-    let (writer, reader) = conn.open_stream(remote_spec).await?.split();
-    proxy_stream(client, writer, reader).await
+/// 通知 forward 线程退出并等待其释放端口。
+fn stop_forward(e: ForwardEntry) {
+    e.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = e.handle.join();
+}
+
+fn forward_connection(client: TcpStream, manager: &DeviceManager, remote_spec: &str) -> Result<()> {
+    let serial = first_device_any(manager).context("no device available for forward")?;
+    let conn = manager.get(&serial).context("device vanished")?;
+    let (writer, reader) = conn.open_stream(remote_spec)?.split();
+    proxy_stream(client, writer, reader)
 }
 
 /// Proxy a single device-service stream: bridge client socket <-> device.
-async fn proxy_device(stream: TcpStream, conn: &DeviceConnection, service: &str) -> Result<()> {
-    let (writer, reader) = conn.open_stream(service).await?.split();
-    proxy_stream(stream, writer, reader).await
+fn proxy_device(stream: TcpStream, conn: &DeviceConnection, service: &str) -> Result<()> {
+    let (writer, reader) = conn.open_stream(service)?.split();
+    proxy_stream(stream, writer, reader)
 }
 
-async fn proxy_stream(
-    stream: TcpStream,
-    writer: StreamWriter,
-    mut reader: StreamReader,
-) -> Result<()> {
-    let (mut cr, mut cw) = stream.into_split();
+fn proxy_stream(stream: TcpStream, writer: StreamWriter, mut reader: StreamReader) -> Result<()> {
+    let mut cw = stream;
+    let mut cr = cw.try_clone()?;
     let w = writer.clone();
-    let t1 = tokio::spawn(async move {
+    let t1 = std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         loop {
-            match cr.read(&mut buf).await {
+            match cr.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if w.write(&buf[..n]).await.is_err() {
+                    if w.write(&buf[..n]).is_err() {
                         break;
                     }
                 }
             }
         }
-        w.close().await;
+        w.close();
     });
-    let t2 = tokio::spawn(async move {
-        while let Some(data) = reader.read().await {
+    let t2 = std::thread::spawn(move || {
+        while let Some(data) = reader.read() {
             debug!("proxy device->client {} bytes", data.len());
-            if cw.write_all(&data).await.is_err() {
+            if cw.write_all(&data).is_err() {
                 break;
             }
         }
         debug!("proxy device->client stream ended");
     });
-    let _ = tokio::join!(t1, t2);
+    let _ = t1.join();
+    let _ = t2.join();
     Ok(())
 }
 
-async fn first_device(manager: &DeviceManager, kind: ConnectionKind) -> Option<String> {
+fn first_device(manager: &DeviceManager, kind: ConnectionKind) -> Option<String> {
     manager
         .list()
-        .await
         .into_iter()
         .find(|d| d.kind == kind)
         .map(|d| d.serial)
 }
 
-async fn first_device_any(manager: &DeviceManager) -> Option<String> {
-    manager.list().await.into_iter().next().map(|d| d.serial)
+fn first_device_any(manager: &DeviceManager) -> Option<String> {
+    manager.list().into_iter().next().map(|d| d.serial)
 }
