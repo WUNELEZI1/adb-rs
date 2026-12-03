@@ -13,6 +13,8 @@ mod protocol;
 mod server;
 mod transport;
 mod utils;
+#[cfg(windows)]
+mod winapi;
 
 use std::sync::Arc;
 
@@ -231,10 +233,9 @@ async fn main() -> Result<()> {
             let mut connected = None;
             for dev in &devices {
                 tracing::info!(
-                    "trying vid={:04x} pid={:04x} iface={}",
+                    "trying vid={:04x} pid={:04x}",
                     dev.vendor_id,
-                    dev.product_id,
-                    dev.iface
+                    dev.product_id
                 );
                 match transport::usb_transport::connect_usb(dev, auth.clone()).await {
                     Ok((conn, serial)) => {

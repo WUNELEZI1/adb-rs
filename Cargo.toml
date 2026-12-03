@@ -11,14 +11,6 @@ name = "adb-rs"
 path = "src/main.rs"
 
 [dependencies]
-# USB device communication. `rusb` is a Rust binding to libusb (vendored, so
-# no system libusb.dll is required). libusb's Windows backend drives WinUSB
-# directly and enumerates/claims the ADB interface correctly for MediaTek and
-# other composite devices — the manual `SetupAPI` + `WinUsb_Initialize` path we
-# used before returned ERROR_INVALID_HANDLE on a WinUSB-backed node, so we
-# delegate the fragile FFI to libusb (the same approach `cocool97/adb_client`
-# uses).
-rusb = { version = "0.9", features = ["vendored"] }
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 # Command-line parsing
