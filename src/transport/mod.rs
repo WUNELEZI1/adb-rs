@@ -16,10 +16,17 @@ use std::net::TcpStream;
 use std::sync::Arc;
 
 use crate::auth::AuthKey;
-use crate::utils::host_tag;
 
-/// ADB protocol version advertised in CNXN.
-pub const ADB_VERSION: u32 = 0x0100_0000;
+/// 最早的 ADB 协议版本：`data_crc32` 被计算并由接收端校验。
+pub const A_VERSION_MIN: u32 = 0x0100_0000;
+/// 自该版本起 `data_crc32` 不再计算，也不再校验（AOSP `A_VERSION_SKIP_CHECKSUM`）。
+///
+/// Android 11（API 30）的 adbd 声明此版本：它发出的 CNXN/AUTH/OPEN 帧里
+/// `data_crc32` 是任意值（实测既不是长度也不是 CRC），官方 adb 同样写入非 CRC
+/// 值并完全忽略该字段。若按老协议校验，会把每一条正常帧判成损坏。
+pub const A_VERSION_SKIP_CHECKSUM: u32 = 0x0100_0001;
+/// 我们对外声明的协议版本（与 AOSP 当前 adb 一致）。
+pub const ADB_VERSION: u32 = A_VERSION_SKIP_CHECKSUM;
 /// Maximum payload size negotiated for TCP transports.
 pub const ADB_MAX_DATA_TCP: u32 = 256 * 1024;
 /// Maximum payload size for USB transports.
@@ -114,6 +121,14 @@ pub enum DecodeOutcome {
 ///     on a real frame boundary), and
 ///   * `data_crc32` must equal the CRC32 of the payload.
 pub fn decode_message(buf: &[u8]) -> DecodeOutcome {
+    decode_message_ex(buf, true)
+}
+
+/// 与 [`decode_message`] 相同，但可按协商版本跳过 `data_crc32` 校验。
+///
+/// `verify_crc` 应为「对端版本 < [`A_VERSION_SKIP_CHECKSUM`]」：
+/// 新版本协议里该字段没有意义，校验会误杀正常帧。
+pub fn decode_message_ex(buf: &[u8], verify_crc: bool) -> DecodeOutcome {
     if buf.len() < 24 {
         return DecodeOutcome::Incomplete;
     }
@@ -140,7 +155,7 @@ pub fn decode_message(buf: &[u8]) -> DecodeOutcome {
         return DecodeOutcome::Incomplete;
     }
     let data = buf[24..total].to_vec();
-    if crc_stored != crate::utils::adb_crc32(&data) {
+    if verify_crc && crc_stored != crate::utils::adb_crc32(&data) {
         return DecodeOutcome::Invalid;
     }
     DecodeOutcome::Ok(
@@ -344,6 +359,8 @@ struct Actor {
     /// device then waits for the user to approve on-screen (handshake bound
     /// widens from 15s to 300s while this is true).
     awaiting_confirm: bool,
+    /// 对端在 CNXN 中声明的协议版本；决定是否校验 `data_crc32`。
+    peer_version: u32,
     /// 握手期间收到的命令/写出事件：不能丢（否则对应的 oneshot 永远等不到回复），
     /// 暂存到握手完成后再按序处理。
     deferred: VecDeque<Event>,
@@ -411,7 +428,10 @@ impl Actor {
         // ADB identity string format is "<systemtype>:<serialno>:<banner>"
         // (protocol.txt). We are the host side, so systemtype = "host" with an
         // empty serial number.
-        let banner_bytes = format!("host::{}\0", host_tag()).into_bytes();
+        // 必须带 `features=`：adbd 依据主机 banner 决定启用哪些服务，
+        // 例如没有 `shell_v2` 就会拒绝 `shell,v2,raw:` 而退回 v1。
+        let banner_bytes =
+            format!("host::features={}\0", crate::protocol::host::features()).into_bytes();
         self.send_raw(&AdbMessage::new(
             A_CNXN,
             ADB_VERSION,
@@ -482,7 +502,7 @@ impl Actor {
                 hex_dump(&bytes)
             );
             loop {
-                match decode_message(&self.inbuf) {
+                match decode_message_ex(&self.inbuf, self.peer_version < A_VERSION_SKIP_CHECKSUM) {
                     DecodeOutcome::Ok(msg, consumed) => {
                         self.inbuf.drain(..consumed);
                         debug!(
@@ -501,6 +521,7 @@ impl Actor {
                                 // on the device). Return on the first one we see.
                                 // `arg1` carries the device's max payload size; adopt it
                                 // (capped against our own) as the outbound WRTE limit.
+                                self.peer_version = msg.arg0;
                                 if msg.arg1 > 0 {
                                     self.peer_max_data = msg.arg1;
                                 }
@@ -625,7 +646,10 @@ impl Actor {
                 Some(Event::Raw(Some(b))) => {
                     self.inbuf.extend_from_slice(&b);
                     loop {
-                        match decode_message(&self.inbuf) {
+                        match decode_message_ex(
+                            &self.inbuf,
+                            self.peer_version < A_VERSION_SKIP_CHECKSUM,
+                        ) {
                             DecodeOutcome::Ok(msg, consumed) => {
                                 self.inbuf.drain(..consumed);
                                 debug!(
@@ -934,6 +958,7 @@ pub fn spawn_connection(
         auth,
         inbuf: Vec::new(),
         ready: ready.clone(),
+        peer_version: ADB_VERSION,
         awaiting_confirm: false,
         deferred: VecDeque::new(),
     };

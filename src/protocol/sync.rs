@@ -23,9 +23,13 @@ pub(crate) fn sync_write<S: Write + Unpin>(
 ) -> Result<()> {
     let len = u32::try_from(data.len())
         .map_err(|_| crate::anyhow!("sync payload exceeds u32 length: {}", data.len()))?;
-    stream.write_all(id)?;
-    stream.write_all(&len.to_le_bytes())?;
-    stream.write_all(data)?;
+    // 一次性写出：调用方按「一次 write = 一个 WRTE 帧」转发，拆分会产生
+    // 两个 4 字节的碎片帧（设备能容忍，但没有必要）。
+    let mut buf = Vec::with_capacity(8 + data.len());
+    buf.extend_from_slice(id);
+    buf.extend_from_slice(&len.to_le_bytes());
+    buf.extend_from_slice(data);
+    stream.write_all(&buf)?;
     Ok(())
 }
 
@@ -104,12 +108,24 @@ impl DirEntry {
 /// Stat a remote path. Returns mode/size/mtime.
 pub fn sync_stat<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<FileStat> {
     sync_write(stream, b"STAT", path.as_bytes())?;
-    let (id, len) = sync_read_header(stream)?;
-    if &id != b"STAT" {
-        bail!("sync_stat: expected STAT reply, got {id:?}");
+    // AOSP 的 `sync_stat_v1` 是定长结构 {id, mode, size, mtime}，**没有**
+    // length 字段（见 file_sync_protocol.h）。若按 id+len+body 解析，会把
+    // mode（如 0x81b6 = 33206）当成 body 长度，然后一直等几万字节。
+    let mut id = [0u8; 4];
+    stream.read_exact(&mut id)?;
+    match &id {
+        b"STAT" => {
+            let body = sync_read_exact(stream, 12)?;
+            parse_stat(&body)
+        }
+        b"FAIL" => {
+            let mut l = [0u8; 4];
+            stream.read_exact(&mut l)?;
+            let msg = sync_read_exact(stream, u32::from_le_bytes(l) as usize)?;
+            bail!("sync STAT failed: {}", String::from_utf8_lossy(&msg));
+        }
+        other => bail!("sync_stat: unexpected id {other:?}"),
     }
-    let body = sync_read_exact(stream, len as usize)?;
-    parse_stat(&body)
 }
 
 /// List a remote directory. Returns one [`DirEntry`] per child (`.` and `..`
@@ -118,15 +134,32 @@ pub fn sync_list<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<
     sync_write(stream, b"LIST", path.as_bytes())?;
     let mut out = Vec::new();
     loop {
-        let (id, len) = sync_read_header(stream)?;
+        let mut id = [0u8; 4];
+        stream.read_exact(&mut id)?;
         match &id {
-            b"DONE" => break,
+            // `sync_dent_v1` 的定长头是 20 字节，DONE 用同一结构补零，
+            // 因此这里也要把剩余 16 字节读完，否则后续帧会错位。
+            b"DONE" => {
+                let _ = sync_read_exact(stream, 16)?;
+                break;
+            }
             b"DENT" => {
-                let body = sync_read_exact(stream, len as usize)?;
+                let hdr = sync_read_exact(stream, 16)?;
+                let name_len = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
+                let name = sync_read_exact(stream, name_len)?;
+                let mut body = Vec::with_capacity(16 + name_len);
+                body.extend_from_slice(&hdr);
+                body.extend_from_slice(&name);
                 let entry = parse_dent(&body)?;
                 if entry.name != "." && entry.name != ".." {
                     out.push(entry);
                 }
+            }
+            b"FAIL" => {
+                let mut l = [0u8; 4];
+                stream.read_exact(&mut l)?;
+                let msg = sync_read_exact(stream, u32::from_le_bytes(l) as usize)?;
+                bail!("sync LIST failed: {}", String::from_utf8_lossy(&msg));
             }
             other => bail!("sync_list: unexpected id {other:?}"),
         }
@@ -249,19 +282,76 @@ mod tests {
             let mut path = vec![0u8; len];
             dev.read_exact(&mut path).unwrap();
             assert_eq!(&path, b"/data/local/tmp");
-            // Reply: id STAT, len 12, body(mode,size,mtime).
-            let mut reply = vec![0u8; 8 + 12];
+            // Reply: `sync_stat_v1` is a fixed 16-byte struct
+            // {id, mode, size, mtime} — no length field (AOSP
+            // file_sync_protocol.h). Verified against adbd on API 30.
+            let mut reply = vec![0u8; 16];
             reply[0..4].copy_from_slice(b"STAT");
-            reply[4..8].copy_from_slice(&12u32.to_le_bytes());
-            reply[8..12].copy_from_slice(&0o100644u32.to_le_bytes());
-            reply[12..16].copy_from_slice(&42u32.to_le_bytes());
-            reply[16..20].copy_from_slice(&9u32.to_le_bytes());
+            reply[4..8].copy_from_slice(&0o100644u32.to_le_bytes());
+            reply[8..12].copy_from_slice(&42u32.to_le_bytes());
+            reply[12..16].copy_from_slice(&9u32.to_le_bytes());
             dev.write_all(&reply).unwrap();
         });
         let st = sync_stat(&mut client, "/data/local/tmp").unwrap();
         assert_eq!(st.mode, 0o100644);
         assert_eq!(st.size, 42);
         assert_eq!(st.mtime, 9);
+        dev_task.join().unwrap();
+    }
+
+    #[test]
+    fn list_parses_dent_and_consumes_full_done() {
+        // DENT/DONE are `sync_dent_v1` (20-byte fixed header), while RECV's
+        // DONE is `sync_data` (8 bytes). Getting this wrong desynchronises
+        // the stream, so pin the exact sizes here.
+        let (mut client, mut dev) = crate::rt::duplex(1024);
+        let dev_task = std::thread::spawn(move || {
+            let mut h = [0u8; 8];
+            dev.read_exact(&mut h).unwrap();
+            let len = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut path = vec![0u8; len];
+            dev.read_exact(&mut path).unwrap();
+
+            let mut out = Vec::new();
+            for (name, mode) in [("file.txt", 0o100644u32), ("sub", 0o040755u32)] {
+                out.extend_from_slice(b"DENT");
+                out.extend_from_slice(&mode.to_le_bytes());
+                out.extend_from_slice(&7u32.to_le_bytes());
+                out.extend_from_slice(&11u32.to_le_bytes());
+                out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+                out.extend_from_slice(name.as_bytes());
+            }
+            // DONE: 20 bytes total, not 8.
+            out.extend_from_slice(b"DONE");
+            out.extend_from_slice(&[0u8; 16]);
+            dev.write_all(&out).unwrap();
+        });
+        let entries = sync_list(&mut client, "/sdcard").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "file.txt");
+        assert!(entries[0].is_file());
+        assert_eq!(entries[1].name, "sub");
+        assert!(entries[1].is_dir());
+        dev_task.join().unwrap();
+    }
+
+    #[test]
+    fn list_reports_device_failure() {
+        let (mut client, mut dev) = crate::rt::duplex(1024);
+        let dev_task = std::thread::spawn(move || {
+            let mut h = [0u8; 8];
+            dev.read_exact(&mut h).unwrap();
+            let mut msg = vec![0u8; u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize];
+            dev.read_exact(&mut msg).unwrap();
+            let reason = b"Permission denied";
+            let mut out = Vec::new();
+            out.extend_from_slice(b"FAIL");
+            out.extend_from_slice(&(reason.len() as u32).to_le_bytes());
+            out.extend_from_slice(reason);
+            dev.write_all(&out).unwrap();
+        });
+        let err = sync_list(&mut client, "/data").unwrap_err().to_string();
+        assert!(err.contains("Permission denied"), "{err}");
         dev_task.join().unwrap();
     }
 }

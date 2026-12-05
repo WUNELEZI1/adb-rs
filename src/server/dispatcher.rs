@@ -414,6 +414,9 @@ fn proxy_stream(stream: TcpStream, writer: StreamWriter, mut reader: StreamReade
                 break;
             }
         }
+        // 设备侧流结束 -> 给客户端发 FIN。仅 drop 不够：t1 还持有同一 socket
+        // 的克隆，内核不会发出 FIN，客户端会一直阻塞在读上（shell/pull 卡死）。
+        let _ = cw.shutdown(std::net::Shutdown::Write);
         debug!("proxy device->client stream ended");
     });
     let _ = t1.join();

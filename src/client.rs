@@ -32,6 +32,28 @@ impl AdbClient {
                 if debug {
                     cmd.env("RUST_LOG", "adb_rs=debug");
                 }
+                // A daemon must not inherit the parent's stdio. If it does, the
+                // caller's pipe never sees EOF (e.g. `adb-rs devices | cat`
+                // hangs) because the long-lived server keeps the write end open.
+                // Default to null; ADB_RS_SERVER_LOG=<path> captures logs.
+                let log = std::env::var_os("ADB_RS_SERVER_LOG").and_then(|path| {
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .ok()
+                });
+                match log.and_then(|f| f.try_clone().ok().map(|c| (f, c))) {
+                    Some((out, err)) => {
+                        cmd.stdout(std::process::Stdio::from(out));
+                        cmd.stderr(std::process::Stdio::from(err));
+                    }
+                    None => {
+                        cmd.stdout(std::process::Stdio::null());
+                        cmd.stderr(std::process::Stdio::null());
+                    }
+                }
+                cmd.stdin(std::process::Stdio::null());
                 // Detach the server from the client's console/process group so
                 // that Ctrl-C on the foreground command does not also kill the
                 // long-lived server. Unix: new session; Windows: a detached
