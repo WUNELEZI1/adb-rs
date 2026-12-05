@@ -412,7 +412,7 @@ fn proxy_stream(stream: TcpStream, writer: StreamWriter, mut reader: StreamReade
     let mut cr = cw.try_clone()?;
     let w = writer.clone();
     let t1 = std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
+        let mut buf = [0u8; 65536];
         loop {
             match cr.read(&mut buf) {
                 Ok(0) | Err(_) => break,

@@ -90,7 +90,22 @@ cargo +nightly test  --target i686-pc-windows-gnu
 - server 为 thread-per-connection；accept 用非阻塞 + 50ms 轮询以响应 `kill-server`。
 - 端口转发（forward）用 `stop` 标志 + 轮询退出，替代线程无法 `abort` 的限制。
 
+## 与官方 adb 的真机对照
+
+在 Android 11（API 30）模拟器的**真实 adbd** 上，把官方 adb 与 Wine 下的 adb-rs
+接入同一 TCP 代理逐帧比对，12 项操作（devices / shell / 退出码 / push / pull /
+ls / screencap / forward / reverse / logcat …）输出与哈希完全一致，
+1 MiB 传输与 PNG 截图的 md5 相同。
+
+对照过程修掉 6 类真实协议缺陷（`A_VERSION_SKIP_CHECKSUM` 校验和语义、banner 缺
+`features=`、SYNC v1 的 STAT/DENT/DONE 尺寸、转发结束不发 FIN、`reverse:` 服务名、
+`host-serial:` 解析）。完整记录见 [`docs/compare-with-official-adb.md`](docs/compare-with-official-adb.md)。
+
 ## 已知限制
 
 - server 默认监听 `127.0.0.1:5037`，与 Google adb 互斥；若端口被占用，请先 `adb kill-server`。
-- 无 Windows 真机时只能用 wine 验证到「可运行 + 枚举路径不崩」，USB 实际收发需真机。
+- 仅实现 SYNC v1：未支持 `sendrecv_v2` / `stat_v2` / `ls_v2`，`ls` 为每条目一次 `STAT`，
+  大文件分块 64 KiB（官方 v2 可用 1 MiB）；功能不受影响，往返次数偏多。
+- `ls -l` 的 `total` 行按字节折算，官方取 `st_blocks`，数值不同（SYNC v1 无块数字段）。
+- USB 实际收发仍需 Windows 真机；Wine 只能验证到枚举路径与 TCP 设备的完整流程
+  （TCP 与 USB 共用同一套 transport / 协议层）。
