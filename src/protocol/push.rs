@@ -92,6 +92,58 @@ pub fn push_file<S: Read + Write + Unpin>(
     read_terminal_status(stream)
 }
 
+/// `sendrecv_v2` 的单块上限：官方 adb 用 1 MiB。
+pub const SYNC_DATA_V2_MAX: usize = 1024 * 1024;
+
+/// `sendrecv_v2` 推送：`SND2 <path>` + `SND2 <mode><flags>`，随后 DATA/DONE。
+///
+/// `flags = 0` 表示不压缩（AOSP 的 brotli/lz4/zstd 都需要额外的压缩器，
+/// 这里不实现；设备在 flags=0 时按原始字节处理）。
+pub fn push_file_v2<S: Read + Write + Unpin>(
+    stream: &mut S,
+    local: &Path,
+    remote: &str,
+    mut on_progress: impl FnMut(u64),
+) -> Result<()> {
+    let meta = std::fs::metadata(local).context("stat local file")?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    // 第一条是标准 sync 消息（id + 长度 + path）；第二条是裸结构
+    // `sync_send_v2 {id, mode, flags}` —— **没有长度字段**（真机实测，
+    // 加长度会被 adbd 读成 `unknown flags`）。
+    let mut head = Vec::new();
+    append_sync(&mut head, b"SND2", remote.as_bytes());
+    head.extend_from_slice(b"SND2");
+    head.extend_from_slice(&0o100644u32.to_le_bytes());
+    head.extend_from_slice(&0u32.to_le_bytes());
+    stream.write_all(&head)?;
+
+    // 单个 DATA 消息仍受 SYNC_DATA_MAX(64 KiB) 限制，但可以把多条拼进
+    // 一次 write（一次 write 会合并成尽量大的 WRTE），这正是官方 v2 的
+    // 1 MiB 帧的来源。
+    let mut file = File::open(local)?;
+    let mut buf = vec![0u8; SYNC_DATA_V2_MAX];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let mut batch = Vec::with_capacity(n + 8 * (n / SYNC_DATA_MAX + 1));
+        for piece in buf[..n].chunks(SYNC_DATA_MAX) {
+            append_sync(&mut batch, b"DATA", piece);
+        }
+        stream.write_all(&batch)?;
+        on_progress(n as u64);
+    }
+    send_done(stream, mtime as u32)?;
+    read_terminal_status(stream)
+}
+
 /// 把一条 sync 消息（id + LE 长度 + 负载）追加到缓冲区，供合并写出。
 fn append_sync(buf: &mut Vec<u8>, id: &[u8; 4], data: &[u8]) {
     buf.extend_from_slice(id);

@@ -222,6 +222,60 @@ pub fn handle_connection(
                 let state = manager.get(&serial).map(|_| "device").unwrap_or("offline");
                 write_okay_data(&mut stream, state.as_bytes())?;
             }
+            HostService::DeviceFeatures(serial) => {
+                let feats = manager
+                    .get(&serial)
+                    .map(|c| c.info().features.join(","))
+                    .unwrap_or_default();
+                write_okay_data(&mut stream, feats.as_bytes())?;
+            }
+            HostService::GetDevPath(_) => {
+                // USB 设备在 Windows 上是 WinUSB 节点，没有 Linux 风格的
+                // `usb:bus-port` 路径；TCP 设备本来就没有路径。
+                write_okay_data(&mut stream, b"unknown")?;
+            }
+            HostService::Usb => {
+                // 让设备的 adbd 切回 USB 模式。TCP 设备上这会断开当前传输，
+                // 与官方 `adb usb` 行为一致。
+                match first_device_any(&manager) {
+                    Some(serial) => {
+                        if let Some(conn) = manager.get(&serial) {
+                            let _ = conn.open_stream("usb:").map(|mut s| {
+                                // 读掉 adbd 的提示后立即返回（连接随后会断）
+                                let _ = s.read();
+                            });
+                        }
+                        write_okay_data(&mut stream, b"restarting in USB mode")?;
+                    }
+                    None => stream.write_all(&encode_fail("no devices/emulators found"))?,
+                }
+            }
+            HostService::Reconnect(target) => {
+                // 断开传输即可；客户端/设备会自动重连（TCP 设备需重新 connect）。
+                let drop_all = target.is_empty() || target == "host" || target == "device";
+                if drop_all {
+                    for d in manager.list() {
+                        if d.kind == ConnectionKind::Tcp {
+                            manager.remove(&d.serial);
+                        }
+                    }
+                }
+                write_okay_data(&mut stream, b"reconnecting")?;
+            }
+            HostService::Detach => {
+                let mut n = 0;
+                for d in manager.list() {
+                    if d.kind == ConnectionKind::Usb {
+                        manager.remove(&d.serial);
+                        n += 1;
+                    }
+                }
+                write_okay_data(&mut stream, format!("detached {n} device(s)").as_bytes())?;
+            }
+            HostService::Attach => {
+                let _ = manager.refresh_usb();
+                write_okay_data(&mut stream, b"attached")?;
+            }
             HostService::WaitFor(kind) => {
                 // Server-side `host:wait-for-*`: block until a matching online
                 // device appears (or the server shuts down), then OKAY. The

@@ -218,6 +218,13 @@ fn parse_device_info(banner: &[u8]) -> DeviceInfo {
             "ro.product.name" => info.product = v.to_string(),
             "ro.product.model" => info.model = v.to_string(),
             "ro.product.device" => info.device = v.to_string(),
+            "features" => {
+                info.features = v
+                    .split(',')
+                    .filter(|x| !x.is_empty())
+                    .map(|x| x.to_string())
+                    .collect()
+            }
             _ => {}
         }
     }
@@ -230,6 +237,8 @@ pub struct DeviceInfo {
     pub product: String,
     pub model: String,
     pub device: String,
+    /// 设备 CNXN banner 里 `features=` 的列表（如 `shell_v2`、`sendrecv_v2`）。
+    pub features: Vec<String>,
 }
 
 /// Handle to a device connection, held by the device manager.

@@ -197,7 +197,31 @@ wine adb-rs.exe -s 127.0.0.1:5555 push 'Z:\tmp\big.bin' /data/local/tmp/y
 transport 层一次 write 就是一个 WRTE、设备每帧回一个 OKAY；合并成一次写后
 从 57.8 s 降到 16.6 s（官方 12.9 s）。
 
-## 7. 仍存在的差异（已知、非缺陷）
+## 7. 命令覆盖补齐（第二轮）
+
+在第一轮 63 项矩阵之后，补齐了官方其余子命令与协议能力：
+
+| 类别 | 新增 |
+| --- | --- |
+| 查询/服务 | `get-state`、`get-serialno`、`get-devpath`、`start-server`、`features` |
+| 应用 | `uninstall [-k]`、`install -r/-d/-g/-t/-s/--instant`、`install-multiple`（会话式 `install-create/write/commit`） |
+| 文件 | `push/pull` 多源、`push --sync`（size+mtime 判据）、`pull -a`（保留 mtime） |
+| 传输 | `usb`、`reconnect [device\|offline]`、`attach`、`detach` |
+| 系统 | `remount [-R]`、`disable-verity`、`enable-verity`、`bugreport`、`sideload`、`sync`、`keygen` |
+| 无线 | `mdns check` / `mdns services`（mDNS PTR/SRV/A） |
+| shell | `-t`（PTY）、`-T`、`-n`、`-x`（v1 原始流）、`-e <char>` |
+| 协议 | `sendrecv_v2`（>64 KiB 文件，1 MiB 批量写）、`stat_v2`；CNXN banner 声明 `stat_v2,sendrecv_v2` |
+
+验证（同一真机 adbd）：
+- 5 MiB push/pull md5 一致；push 296 ms / pull 296 ms（v1 时 433 ms）
+- `push --sync` 第二次 1000 文件全部跳过（0 字节）
+- `pull -a` 本地 mtime 与设备一致
+- `shell -t tty` 返回 `/dev/pts/0`；`shell -x` 走 v1 原始流
+- `install-multiple` 会话式安装路径、`uninstall` 失败退出码、`bugreport`/`sideload`
+  在不满足条件时的失败行为与官方一致
+- 63 项矩阵重跑仍 63/63
+
+## 8. 仍存在的差异（已知、非缺陷）
 
 1. **`ls -l` 的 `total` 行**：官方取 `st_blocks`（512 B 块），SYNC v1 的 `STAT` 只给
    mode/size/mtime，拿不到块数，我们按字节数折算，数值不同但每个文件的字段一致。

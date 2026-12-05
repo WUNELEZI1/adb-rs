@@ -128,6 +128,38 @@ pub fn sync_stat<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<
     }
 }
 
+/// `stat_v2`（`STA2`）：72 字节定长结构，含 size/mtime/mode。
+///
+/// 相对 v1 的好处是能拿到 64 位 size 与完整错误码，且 adbd 支持时只花一次往返。
+pub fn sync_stat_v2<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<FileStat> {
+    sync_write(stream, b"STA2", path.as_bytes())?;
+    let mut id = [0u8; 4];
+    stream.read_exact(&mut id)?;
+    if &id == b"FAIL" {
+        let mut l = [0u8; 4];
+        stream.read_exact(&mut l)?;
+        let msg = sync_read_exact(stream, u32::from_le_bytes(l) as usize)?;
+        bail!("sync STA2 failed: {}", String::from_utf8_lossy(&msg));
+    }
+    if &id != b"STA2" {
+        bail!("sync_stat_v2: unexpected id {id:?}");
+    }
+    // error(4) dev(8) ino(8) mode(4) nlink(4) uid(4) gid(4) size(8) atime(8)
+    // mtime(8) ctime(8) —— id 之后的 68 字节。
+    let body = sync_read_exact(stream, 68)?;
+    let u32le = |o: usize| u32::from_le_bytes(body[o..o + 4].try_into().unwrap());
+    let u64le = |o: usize| u64::from_le_bytes(body[o..o + 8].try_into().unwrap());
+    let err = u32le(0);
+    if err != 0 {
+        crate::bail!("sync STA2 failed: {path}: errno {err}");
+    }
+    Ok(FileStat {
+        mode: u32le(20),
+        size: u64le(36),
+        mtime: u64le(52),
+    })
+}
+
 /// List a remote directory. Returns one [`DirEntry`] per child (`.` and `..`
 /// are filtered out by most devices, but we drop them defensively too).
 pub fn sync_list<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<Vec<DirEntry>> {

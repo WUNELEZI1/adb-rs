@@ -88,7 +88,7 @@ pub fn decode_frame(buf: &[u8]) -> Option<(Frame, usize)> {
     ))
 }
 
-/// Build `shell,v2[,TERM=...][,cols=...][,rows=...]:<command>`.
+/// Build `shell,v2[,pty][,TERM=...][,cols=...][,rows=...]:<command>`.
 /// Options belong before the colon; putting them after the command changes the
 /// command executed by the remote shell instead of configuring the service.
 pub fn shell_v2_service(
@@ -96,8 +96,12 @@ pub fn shell_v2_service(
     term: Option<&str>,
     cols: Option<u16>,
     rows: Option<u16>,
+    pty: bool,
 ) -> String {
     let mut s = String::from("shell,v2");
+    if pty {
+        s.push_str(",pty");
+    }
     if let Some(t) = term {
         s.push_str(&format!(",TERM={t}"));
     }
@@ -182,9 +186,9 @@ mod tests {
     #[test]
     fn service_options_precede_command() {
         assert_eq!(
-            shell_v2_service("echo hi; pwd", Some("xterm"), Some(120), Some(40)),
+            shell_v2_service("echo hi; pwd", Some("xterm"), Some(120), Some(40), false),
             "shell,v2,TERM=xterm,cols=120,rows=40:echo hi; pwd"
         );
-        assert_eq!(shell_v2_service("", None, None, None), "shell,v2:");
+        assert_eq!(shell_v2_service("", None, None, None, false), "shell,v2:");
     }
 }
