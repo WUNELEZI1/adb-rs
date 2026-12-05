@@ -28,7 +28,7 @@ pub const A_VERSION_SKIP_CHECKSUM: u32 = 0x0100_0001;
 /// 我们对外声明的协议版本（与 AOSP 当前 adb 一致）。
 pub const ADB_VERSION: u32 = A_VERSION_SKIP_CHECKSUM;
 /// Maximum payload size negotiated for TCP transports.
-pub const ADB_MAX_DATA_TCP: u32 = 256 * 1024;
+pub const ADB_MAX_DATA_TCP: u32 = 1024 * 1024;
 /// Maximum payload size for USB transports.
 ///
 /// Matches AOSP `MAX_PAYLOAD_USB` (256 KiB). Older adbd advertise their own
