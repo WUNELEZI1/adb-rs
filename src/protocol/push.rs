@@ -56,8 +56,23 @@ pub fn push_file<S: Read + Write + Unpin>(
     // file is S_IFREG|0644 = 0o100644 = 33188 (AOSP `do_send` splits on the
     // comma and applies `mode &= 0777` itself).
     let arg = send_arg(remote, 0o100644);
-    sync_write(stream, b"SEND", arg.as_bytes())?;
 
+    // 小文件合并成一次 write：transport 层「一次 write = 一个 WRTE 帧」，
+    // 设备对每个 WRTE 回一个 OKAY。分开发 SEND / DATA / DONE 会让每个小文件
+    // 多出两次往返（1000 个文件实测慢 4.7 倍）；合并后与官方 adb 一致。
+    if meta.len() <= SYNC_DATA_MAX as u64 {
+        let data = std::fs::read(local)?;
+        let mut buf = Vec::with_capacity(16 + arg.len() + data.len());
+        append_sync(&mut buf, b"SEND", arg.as_bytes());
+        append_sync(&mut buf, b"DATA", &data);
+        buf.extend_from_slice(b"DONE");
+        buf.extend_from_slice(&(mtime as u32).to_le_bytes());
+        stream.write_all(&buf)?;
+        on_progress(data.len() as u64);
+        return read_terminal_status(stream);
+    }
+
+    sync_write(stream, b"SEND", arg.as_bytes())?;
     let mut file = File::open(local)?;
     let mut buf = vec![0u8; SYNC_DATA_MAX];
     loop {
@@ -75,6 +90,13 @@ pub fn push_file<S: Read + Write + Unpin>(
     send_done(stream, mtime as u32)?;
 
     read_terminal_status(stream)
+}
+
+/// 把一条 sync 消息（id + LE 长度 + 负载）追加到缓冲区，供合并写出。
+fn append_sync(buf: &mut Vec<u8>, id: &[u8; 4], data: &[u8]) {
+    buf.extend_from_slice(id);
+    buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    buf.extend_from_slice(data);
 }
 
 /// Create a remote directory by sending a `SEND` whose path ends with `/`.

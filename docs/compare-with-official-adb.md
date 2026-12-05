@@ -151,7 +151,53 @@ wine adb-rs.exe -s 127.0.0.1:5555 push 'Z:\tmp\big.bin' /data/local/tmp/y
 注意：官方 adb 与 adb-rs 的 server 都占用 `127.0.0.1:5037`，必须交替运行
 （`adb kill-server` / 结束 `adb-rs.exe server`）。
 
-## 5. 仍存在的差异（已知、非缺陷）
+## 5. 命令矩阵：63 项逐条比对
+
+矩阵把每个子命令的参数形态与失败路径各跑一遍，官方与 adb-rs 各执行一次，
+比较退出码与输出（哈希/字节数/逐行）。首轮 43/63，修完后 **63/63**。
+
+覆盖范围（节选）：
+
+| 类别 | 用例 |
+| --- | --- |
+| host | `devices`、`devices -l`（product/model/device/transport_id）、重复 `connect`、非法 `connect` |
+| shell | 普通、引号、管道、`&&`/`||`、退出码 0/7/127/255、stderr 分离、5000 行、200 KB md5、环境变量、中文、`cd`、子 shell、stdin 管道、`--cols/--rows` |
+| 文件 | 单文件、空文件、带空格/中文名、目标父目录不存在、32 MiB、目录递归、缺失源、只读目标、目录尾斜杠、pull 到已存在目录、pull 缺失 |
+| 列表/二进制 | `ls`（含 `.`/`..`，hex 格式）、`exec-out screencap`、`exec-out dd`、`logcat -d`、`jdwp` |
+| 转发 | `forward` 创建/重复创建/`--no-rebind` 冲突/删除/删除不存在/全部删除/非法 spec/`localabstract:`；`reverse` 创建/列表/删除/全部删除/删除不存在 |
+| 其他 | `wait-for-device`、`install` 缺文件/非 APK、`emu avd name` |
+
+这一轮修掉的 8 处行为差异见下节（6.x 之外的补充）：
+
+- `shell` 非交互模式必须转发 stdin（`echo x | adb shell cat`）
+- `push` 目录不能单独发 `SEND <dir>/`，只发文件、由 adbd 建父目录
+- `pull` 目录递归要跳过 `.`/`..`；目标为已存在目录时落到 `<dir>/<basename>`
+- `install` 失败必须非零退出（`pm install` 失败也返回 0）
+- `forward --remove` 不存在项返回 FAIL；`connect` 解析失败回 FAIL 文本而非断连
+- `devices -l` 补 product/model/device（取自 CNXN banner）与 `transport_id`
+- `ls` 默认输出官方 hex 格式；`forward --list` 末尾空行、rebind 不回显端口
+
+## 6. 极端用例
+
+| 用例 | 官方 adb | adb-rs |
+| --- | --- | --- |
+| 1000 个小文件 push + pull（35,670 B） | 12.9 s，哈希一致 | 16.6 s，哈希一致 |
+| 20 层深目录 push/pull | 通过 | 通过 |
+| 5 MiB 随机二进制（含 NUL）往返 | md5 一致 | md5 一致 |
+| 0 字节 / 1 字节文件 | 通过 | 通过 |
+| 200 字符文件名 | 通过 | 通过 |
+| 空格 / 单引号 / 中文 / 前导 `-` / `$` | 全部通过 | 全部通过 |
+| 8 路并发 shell | 8/8 | 8/8 |
+| 3 MB shell 输出 | md5 一致 | md5 一致 |
+| push 中途 kill 客户端 | server 存活 | server 存活 |
+| 重复斜杠 / 尾斜杠路径 | 通过 | 通过 |
+| server 被 `kill -9` 后 | — | 自启、重连、shell 正常 |
+
+小文件场景的差距来自每文件帧数：原实现把 `SEND`/`DATA`/`DONE` 分三次写，
+transport 层一次 write 就是一个 WRTE、设备每帧回一个 OKAY；合并成一次写后
+从 57.8 s 降到 16.6 s（官方 12.9 s）。
+
+## 7. 仍存在的差异（已知、非缺陷）
 
 1. **`ls -l` 的 `total` 行**：官方取 `st_blocks`（512 B 块），SYNC v1 的 `STAT` 只给
    mode/size/mtime，拿不到块数，我们按字节数折算，数值不同但每个文件的字段一致。
