@@ -12,6 +12,7 @@ mod client;
 mod command;
 mod device;
 mod i18n;
+mod pair;
 mod protocol;
 mod rt;
 mod server;
@@ -586,11 +587,10 @@ fn main() -> Result<()> {
             }
         }
         Commands::Pair { args } => {
-            let _ = args;
-            crate::bail!(
-                "`pair` needs SPAKE2 + TLS (Android 11 无线调试配对), which adb-rs does not implement \
-                 yet; pair once with the official adb, then use `adb-rs connect <ip:port>`"
-            );
+            if args.len() != 2 {
+                crate::bail!("usage: adb-rs pair <host:port> <pairing-code>");
+            }
+            crate::pair::run(&args[0], &args[1])?;
         }
         other => {
             let mut client = client::AdbClient::connect(cli.debug)?;
