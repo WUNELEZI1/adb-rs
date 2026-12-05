@@ -122,6 +122,8 @@ ls / screencap / forward / reverse / logcat …）输出与哈希完全一致，
 - 文件传输在设备支持时使用 `sendrecv_v2`（>64 KiB 的文件）与 `stat_v2`；
   `ls` 仍走 SYNC v1 的 `LIST`（未实现 `ls_v2`），每条目一次 `STAT`。
 - `-z/-Z`（brotli/lz4/zstd 压缩）尚未实现：v2 的 flags 固定为 0（不压缩）。
+- `pull` 大文件吞吐约为官方的 1/4（5 MiB：330 ms vs 75 ms），原因是多一层
+  server 转发线程；push 已基本持平（361 ms vs 300 ms）。
 - `pair`（Android 11 无线调试配对）未实现：需要 SPAKE2 + TLS 与真机验证；
   可先用官方 adb 配对一次，再用 `adb-rs connect <ip:port>`。
 - `ls -l` 的 `total` 行按字节折算，官方取 `st_blocks`，数值不同（SYNC v1 无块数字段）。

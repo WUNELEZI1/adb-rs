@@ -228,6 +228,9 @@ transport 层一次 write 就是一个 WRTE、设备每帧回一个 OKAY；合�
 2. **未实现 `sendrecv_v2` / `stat_v2` / `ls_v2`**：仍走 SYNC v1，因此
    `ls` 是"每条目一次 STAT"，比官方的 `ls_v2` 多若干往返；1 MiB 传输用 64 KiB 分块，
    官方 `sendrecv_v2` 可用 1 MiB 分块。功能与正确性不受影响。
-3. **官方 adb 客户端不能直接连我们的 server**：`host:version` 回报 42，而官方客户端
+3. **pull 吞吐**：5 MiB 实测官方 75 ms、adb-rs 330 ms。差异来自架构——
+   官方 server 与传输在同一进程，我们是「设备 → server 线程 → 客户端」两跳
+   转发，每个 64 KiB 块多两次线程唤醒。push（361 ms vs 300 ms）已基本追平。
+4. **官方 adb 客户端不能直接连我们的 server**：`host:version` 回报 42，而官方客户端
    期待自身版本号，会按设计"杀掉不匹配的 server 再自启"。这是 adb 客户端↔server 的
    版本绑定策略，不是协议缺陷；本项目的 client 与 server 是配套的。
