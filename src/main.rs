@@ -38,7 +38,9 @@ pub struct Cli {
 
 /// Every subcommand supported by the CLI.
 pub enum Commands {
-    Devices,
+    Devices {
+        long: bool,
+    },
     Connect {
         target: String,
     },
@@ -234,7 +236,9 @@ fn parse_cli(raw: &[String]) -> Result<Cli> {
     let p = &args.positional;
 
     let command = match name.as_str() {
-        "devices" | "device" => Commands::Devices,
+        "devices" | "device" => Commands::Devices {
+            long: args.has(&["-l", "--long"]),
+        },
         "connect" => Commands::Connect {
             target: need(&args, 0, "host:port", "connect")?,
         },
@@ -440,12 +444,16 @@ fn main() -> Result<()> {
             }
             drop(conn);
         }
+        // `emu` 直接连模拟器控制台（5554），不需要本地 server；
+        // 放在创建 client 之前，避免因 5037 被官方 adb 占用而无法使用。
+        Commands::Emu { command } => command::emu::run(&command)?,
         other => {
             let mut client = client::AdbClient::connect(cli.debug)?;
             match other {
-                Commands::Devices => command::devices::run(&mut client)?,
+                Commands::Devices { long } => command::devices::run(&mut client, long)?,
                 Commands::Connect { target } => {
-                    let data = client.host_command(&format!("host:connect:{target}"))?;
+                    // 官方 adb 对连接失败也是打印原因 + 退出 0。
+                    let (_, data) = client.host_command_raw(&format!("host:connect:{target}"))?;
                     print!("{}", String::from_utf8_lossy(&data));
                 }
                 Commands::Disconnect { target } => {
@@ -502,7 +510,8 @@ fn main() -> Result<()> {
                 Commands::Screencap { output } => {
                     command::screencap::run(&mut client, cli.serial.as_deref(), output.as_deref())?
                 }
-                Commands::Emu { command } => command::emu::run(&command)?,
+                // Emu 已在创建 client 之前处理。
+                Commands::Emu { .. } => unreachable!(),
                 Commands::Jdwp => command::jdwp::run(&mut client, cli.serial.as_deref())?,
                 Commands::Tcpip { port } => {
                     command::tcpip::run(&mut client, cli.serial.as_deref(), port)?
@@ -590,7 +599,7 @@ mod cli_tests {
         let c = parse(&["-s", "ABC123", "devices"]).unwrap();
         assert_eq!(c.serial.as_deref(), Some("ABC123"));
         assert!(!c.debug);
-        assert!(matches!(c.command, Commands::Devices));
+        assert!(matches!(c.command, Commands::Devices { .. }));
     }
 
     #[test]

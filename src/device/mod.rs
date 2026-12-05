@@ -25,6 +25,8 @@ use crate::transport::usb_transport::UsbDevice;
 #[derive(Clone)]
 pub struct ManagedDevice {
     pub serial: String,
+    /// 与 AOSP `transport_id` 对应的自增编号（`devices -l` 输出）。
+    pub transport_id: u32,
     pub kind: ConnectionKind,
     pub state: DeviceState,
     pub connection: DeviceConnection,
@@ -35,6 +37,8 @@ pub struct ManagedDevice {
 pub struct DeviceManager {
     inner: Arc<Mutex<HashMap<String, ManagedDevice>>>,
     auth: Arc<AuthKey>,
+    /// 下一个 `transport_id`（只增不减，与 adb 一致）。
+    next_transport_id: Arc<std::sync::atomic::AtomicU32>,
     /// Notified whenever the device set changes (after each USB refresh /
     /// TCP connect / disconnect). `track-devices` and `wait-for-*` subscribe
     /// to this so they don't have to poll on a timer.
@@ -45,6 +49,7 @@ impl DeviceManager {
     pub fn new(auth: Arc<AuthKey>) -> Self {
         Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
+            next_transport_id: Arc::new(std::sync::atomic::AtomicU32::new(1)),
             auth,
             changed: Arc::new(Notify::new()),
         }
@@ -102,6 +107,9 @@ impl DeviceManager {
             serial.clone(),
             ManagedDevice {
                 serial,
+                transport_id: self
+                    .next_transport_id
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 kind: ConnectionKind::Tcp,
                 state: DeviceState::Online,
                 connection: conn,
@@ -218,6 +226,9 @@ impl DeviceManager {
                 self.inner.lock().unwrap().insert(
                     serial.clone(),
                     ManagedDevice {
+                        transport_id: self
+                            .next_transport_id
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                         // Display/select by the *real* serial number; the map key
                         // remains the discovery identifier so the hotplug dedupe
                         // keeps working.

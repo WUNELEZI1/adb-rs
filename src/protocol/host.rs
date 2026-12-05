@@ -5,7 +5,6 @@ use std::net::SocketAddr;
 use crate::error::Result;
 
 use crate::device::DeviceManager;
-use crate::device::state::ConnectionKind;
 
 /// Render the `host:devices` listing. Matches adb's wire format: the fixed
 /// `"List of devices attached\n"` header is always emitted (even with zero
@@ -23,13 +22,27 @@ pub fn render_device_list(manager: &DeviceManager) -> String {
 /// column (`usb` / `tcp`) so a client can tell USB from wireless devices
 /// without guessing from the serial format.
 pub fn render_device_list_long(manager: &DeviceManager) -> String {
+    // 与 AOSP 一致：`<serial>\t<state> product:.. model:.. device:.. transport_id:N`
+    // 字段来自设备 CNXN banner；未知字段省略而不是打印空值。
     let mut out = String::from("List of devices attached\n");
     for d in manager.list() {
-        let kind = match d.kind {
-            ConnectionKind::Usb => "usb",
-            ConnectionKind::Tcp => "tcp",
-        };
-        out.push_str(&format!("{}\t{}\t{}\n", d.serial, d.state.as_str(), kind));
+        let info = d.connection.info();
+        let mut line = format!("{}\t{}", d.serial, d.state.as_str());
+        // AOSP 在 `devices -l` 里把属性中的空白转成 '_'（model 名常带空格），
+        // 否则列宽与字段切分都会错。
+        let esc = |v: &str| v.replace(' ', "_");
+        if !info.product.is_empty() {
+            line.push_str(&format!(" product:{}", esc(&info.product)));
+        }
+        if !info.model.is_empty() {
+            line.push_str(&format!(" model:{}", esc(&info.model)));
+        }
+        if !info.device.is_empty() {
+            line.push_str(&format!(" device:{}", esc(&info.device)));
+        }
+        line.push_str(&format!(" transport_id:{}", d.transport_id));
+        out.push_str(&line);
+        out.push('\n');
     }
     out
 }

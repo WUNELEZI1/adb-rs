@@ -13,7 +13,7 @@ use crate::rt::{Notify, RecvTimeout, mpsc, oneshot};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::auth::AuthKey;
 
@@ -205,11 +205,40 @@ enum Event {
     Out(Option<(u32, Vec<u8>)>),
 }
 
+/// 解析设备 CNXN banner：`device::ro.product.name=X;ro.product.model=Y;...`
+fn parse_device_info(banner: &[u8]) -> DeviceInfo {
+    let text = String::from_utf8_lossy(banner);
+    let body = text.split_once("::").map(|(_, b)| b).unwrap_or("");
+    let mut info = DeviceInfo::default();
+    for part in body.split(';') {
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
+        match k {
+            "ro.product.name" => info.product = v.to_string(),
+            "ro.product.model" => info.model = v.to_string(),
+            "ro.product.device" => info.device = v.to_string(),
+            _ => {}
+        }
+    }
+    info
+}
+
+/// 设备在 CNXN banner 里自报的身份（`device::ro.product.name=...;...`）。
+#[derive(Clone, Debug, Default)]
+pub struct DeviceInfo {
+    pub product: String,
+    pub model: String,
+    pub device: String,
+}
+
 /// Handle to a device connection, held by the device manager.
 #[derive(Clone)]
 pub struct DeviceConnection {
     cmd_tx: mpsc::Sender<ActorCmd>,
     ready: Arc<Notify>,
+    /// 握手完成后由 CNXN banner 填充，供 `devices -l` 使用。
+    info: Arc<Mutex<DeviceInfo>>,
 }
 
 impl DeviceConnection {
@@ -221,6 +250,11 @@ impl DeviceConnection {
     /// 带超时等待握手完成；返回是否在超时前就绪。
     pub fn wait_ready_timeout(&self, timeout: std::time::Duration) -> bool {
         self.ready.wait_timeout(timeout)
+    }
+
+    /// 设备身份（CNXN banner 中的 product/model/device），未知字段为空串。
+    pub fn info(&self) -> DeviceInfo {
+        self.info.lock().unwrap().clone()
     }
 
     /// Open a logical stream to `service` (e.g. `shell:ls`, `sync:`, `exec:...`).
@@ -355,6 +389,8 @@ struct Actor {
     auth: Arc<AuthKey>,
     inbuf: Vec<u8>,
     ready: Arc<Notify>,
+    /// CNXN banner 解析出的设备身份（供 devices -l）。
+    info: Arc<Mutex<DeviceInfo>>,
     /// Set once we present our public key during first-time pairing; the
     /// device then waits for the user to approve on-screen (handshake bound
     /// widens from 15s to 300s while this is true).
@@ -522,6 +558,7 @@ impl Actor {
                                 // `arg1` carries the device's max payload size; adopt it
                                 // (capped against our own) as the outbound WRTE limit.
                                 self.peer_version = msg.arg0;
+                                *self.info.lock().unwrap() = parse_device_info(&msg.data);
                                 if msg.arg1 > 0 {
                                     self.peer_max_data = msg.arg1;
                                 }
@@ -946,6 +983,7 @@ pub fn spawn_connection(
     }
     drop(ev_tx);
 
+    let info = Arc::new(Mutex::new(DeviceInfo::default()));
     let actor = Actor {
         events_rx: ev_rx,
         raw_tx,
@@ -958,6 +996,7 @@ pub fn spawn_connection(
         auth,
         inbuf: Vec::new(),
         ready: ready.clone(),
+        info: info.clone(),
         peer_version: ADB_VERSION,
         awaiting_confirm: false,
         deferred: VecDeque::new(),
@@ -965,7 +1004,11 @@ pub fn spawn_connection(
     std::thread::spawn(move || {
         actor.run();
     });
-    Ok(DeviceConnection { cmd_tx, ready })
+    Ok(DeviceConnection {
+        cmd_tx,
+        ready,
+        info,
+    })
 }
 
 #[cfg(test)]

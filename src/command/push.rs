@@ -6,7 +6,7 @@ use crate::error::{Context, Result};
 
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
-use crate::protocol::push::{push_dir, push_file};
+use crate::protocol::push::push_file;
 use crate::protocol::sync::sync_quit;
 
 pub fn run(client: &mut AdbClient, serial: Option<&str>, local: &str, remote: &str) -> Result<()> {
@@ -48,7 +48,9 @@ fn push_recursive<S: std::io::Read + std::io::Write + Unpin>(
     remote: &str,
     total: &mut u64,
 ) -> Result<()> {
-    push_dir(stream, remote)?;
+    // 不单独为目录发 SEND：官方 adb 只按文件发送完整路径，由 adbd 的
+    // fixed_push_mkdir 自动创建父目录。发 `SEND dir/,16877` 在 API 30 的
+    // adbd 上会被当成普通文件 open()，回 FAIL "couldn't create file: Is a directory"。
     let entries = std::fs::read_dir(local)?;
     for entry in entries {
         let entry = entry?;
