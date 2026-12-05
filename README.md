@@ -124,8 +124,12 @@ ls / screencap / forward / reverse / logcat …）输出与哈希完全一致，
 - `-z/-Z`（brotli/lz4/zstd 压缩）尚未实现：v2 的 flags 固定为 0（不压缩）。
 - `pull` 大文件吞吐约为官方的 1/4（5 MiB：330 ms vs 75 ms），原因是多一层
   server 转发线程；push 已基本持平（361 ms vs 300 ms）。
-- `pair`（Android 11 无线调试配对）未实现：需要 SPAKE2 + TLS 与真机验证；
-  可先用官方 adb 配对一次，再用 `adb-rs connect <ip:port>`。
+- `pair`（Android 11 无线调试配对）已完整实现协议栈（TLS 1.3 + SPAKE2 +
+  AES-128-GCM，均自研），与模拟器可以完成 TLS 握手和 SPAKE2 交换，但最后的
+  AES-GCM 解密仍失败（设备端同样报 Failed to decrypt），说明双方的 SPAKE2
+  共享密钥不同。TLS 层已与 OpenSSL keylog 逐值对齐、SPAKE2 已与独立实现
+  逐字节对齐，剩余差异待查。**当前请先用官方 adb 配对一次，再用
+  `adb-rs connect <ip:port>`。**
 - `ls -l` 的 `total` 行按字节折算，官方取 `st_blocks`，数值不同（SYNC v1 无块数字段）。
 - USB 实际收发仍需 Windows 真机；Wine 只能验证到枚举路径与 TCP 设备的完整流程
   （TCP 与 USB 共用同一套 transport / 协议层）。
