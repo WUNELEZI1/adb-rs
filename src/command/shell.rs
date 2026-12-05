@@ -41,7 +41,6 @@ pub fn run(
         cw.write_all(&msg)?;
     }
 
-    let interactive = command.is_empty();
     let exit_code = Arc::new(std::sync::Mutex::new(None));
 
     // Reader: decode Shell v2 frames from the device, route stdout/stderr,
@@ -88,27 +87,23 @@ pub fn run(
         }
     });
 
-    // Writer: for interactive shells, pump local stdin into Stdin frames and
-    // signal EOF with CloseStdin. For non-interactive commands there is no
-    // stdin, so we send CloseStdin immediately so the device stops waiting.
+    // Writer: 始终把本地 stdin 泵给设备（与官方一致：`echo x | adb shell cat`
+    // 要能工作），读到 EOF 后补一个 CloseStdin。命令很短时设备可能先关闭流，
+    // 此时写入失败直接退出；主线程也不会 join 这个线程（stdin 可能一直阻塞）。
     let writer = std::thread::spawn(move || {
-        if interactive {
-            let mut stdin = std::io::stdin();
-            let mut chunk = [0u8; 8192];
-            loop {
-                match stdin.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let frame = encode_message(ShellV2Id::Stdin, &chunk[..n]);
-                        if cw.write_all(&frame).is_err() {
-                            return;
-                        }
+        let mut stdin = std::io::stdin();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stdin.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let frame = encode_message(ShellV2Id::Stdin, &chunk[..n]);
+                    if cw.write_all(&frame).is_err() {
+                        return;
                     }
                 }
             }
         }
-        // Stdin reached EOF (interactive) or there never was any (batch):
-        // tell the device the command's input is finished.
         let _ = cw.write_all(&encode_message(ShellV2Id::CloseStdin, &[]));
     });
 

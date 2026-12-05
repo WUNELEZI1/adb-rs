@@ -53,6 +53,8 @@ pub fn run(client: &mut AdbClient, serial: Option<&str>, args: &ForwardArgs) -> 
     // `--remove` / `--remove-all` 静默成功。
     match args {
         ForwardArgs::Remove(_) | ForwardArgs::RemoveAll => {}
+        // 官方 `adb forward --list` 在负载后再补一个换行（空列表也输出一行空行）。
+        ForwardArgs::List => println!("{text}"),
         _ => print!("{text}"),
     }
     Ok(())

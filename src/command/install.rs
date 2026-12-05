@@ -11,6 +11,11 @@ use crate::protocol::push::push_file;
 use crate::protocol::shell::shell_service;
 
 pub fn run(client: &mut AdbClient, serial: Option<&str>, apk: &str) -> Result<()> {
+    // 与官方一致：本地先拒绝非 apk/apex，避免白推一次。
+    let lower = apk.to_ascii_lowercase();
+    if !(lower.ends_with(".apk") || lower.ends_with(".apex")) {
+        crate::bail!("filename doesn't end .apk or .apex: {apk}");
+    }
     let serial = resolve_serial(client, serial)?;
     let apk_name = Path::new(apk)
         .file_name()
@@ -44,6 +49,18 @@ pub fn run(client: &mut AdbClient, serial: Option<&str>, apk: &str) -> Result<()
             Ok(n) => out.extend_from_slice(&buf[..n]),
         }
     }
-    println!("{}", String::from_utf8_lossy(&out));
+    let text = String::from_utf8_lossy(&out).to_string();
+    println!("{text}");
+    // `pm install` 失败时仍以 0 退出并打印 "Failure [REASON]" / 异常栈；
+    // 必须以输出判定成功，否则脚本会把失败当成功。
+    if !text.contains("Success") {
+        crate::bail!(
+            "install failed: {}",
+            text.lines()
+                .find(|l| l.contains("Failure") || l.contains("Exception"))
+                .unwrap_or("pm install did not report Success")
+                .trim()
+        );
+    }
     Ok(())
 }

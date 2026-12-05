@@ -1,11 +1,9 @@
 //! `adb-rs wait-for-device` / `wait-for-usb` / `wait-for-local`.
 //!
-//! Polls `host:devices-l` (client-side, exactly like AOSP `adb wait-for-*`)
+//! Polls `host:devices` (client-side, exactly like AOSP `adb wait-for-*`)
 //! until a matching online device appears. `wait-for-usb` / `wait-for-local`
-//! restrict the match by the transport-kind column that `host:devices-l`
-//! reports, so the classification is exact rather than guessed from the serial
-//! format. Falls back to `host:devices` + serial heuristics only if the long
-//! service is unavailable (e.g. a foreign daemon).
+//! classify by serial format: ADB TCP serials are always `host:port`, USB
+//! serials never contain ':' — the same heuristic AOSP's client uses.
 
 use crate::error::Result;
 use std::time::Duration;
@@ -28,18 +26,9 @@ pub fn run(client: &mut AdbClient, kind: WaitKind, timeout: Option<Duration>) ->
         {
             crate::bail!("timeout waiting for device");
         }
-        let hit = match client.host_command("host:devices-l") {
-            Ok(data) => {
-                let text = String::from_utf8_lossy(&data);
-                match_kind_long(&text, kind)
-            }
-            // Fall back to the plain listing (serial-format heuristic).
-            Err(_) => {
-                let data = client.host_command("host:devices")?;
-                let text = String::from_utf8_lossy(&data);
-                match_kind_fallback(&text, kind)
-            }
-        };
+        let data = client.host_command("host:devices")?;
+        let text = String::from_utf8_lossy(&data);
+        let hit = match_kind_fallback(&text, kind);
         if hit {
             return Ok(());
         }
@@ -47,27 +36,7 @@ pub fn run(client: &mut AdbClient, kind: WaitKind, timeout: Option<Duration>) ->
     }
 }
 
-/// Match against the `host:devices-l` format: `serial\tstate\tkind` rows.
-fn match_kind_long(text: &str, kind: WaitKind) -> bool {
-    let online: Vec<(&str, &str)> = text
-        .lines()
-        .filter_map(|l| {
-            let mut parts = l.split('\t');
-            let serial = parts.next()?;
-            let state = parts.next()?;
-            let k = parts.next().unwrap_or("");
-            (state == "device").then_some((serial, k))
-        })
-        .collect();
-    match kind {
-        WaitKind::Any => !online.is_empty(),
-        WaitKind::Usb => online.iter().any(|(_, k)| *k == "usb"),
-        WaitKind::Local => online.iter().any(|(_, k)| *k == "tcp"),
-    }
-}
-
-/// Fallback for a daemon that doesn't speak `host:devices-l`: infer the
-/// transport from the serial format (TCP serials carry a `host:port` suffix).
+/// 按串号格式推断传输类型（TCP 串号为 `host:port`，USB 串号不含 ':'）。
 fn match_kind_fallback(text: &str, kind: WaitKind) -> bool {
     let online: Vec<&str> = text
         .lines()

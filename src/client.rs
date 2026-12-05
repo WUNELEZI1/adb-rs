@@ -134,6 +134,17 @@ impl AdbClient {
     }
 
     /// Send a `host:` command and return the OKAY payload (or fail).
+    /// 与 [`host_command`] 相同，但把 FAIL 的负载原样返回而不当作错误。
+    ///
+    /// `host:connect` 需要它：官方 `adb connect` 在解析失败时打印
+    /// "failed to resolve host: ..." 并以 0 退出。
+    pub fn host_command_raw(&mut self, service: &str) -> Result<(bool, Vec<u8>)> {
+        let stream = self.stream.as_mut().unwrap();
+        stream.write_all(&encode_local(service.as_bytes()))?;
+        stream.flush()?;
+        read_status(stream)
+    }
+
     pub fn host_command(&mut self, service: &str) -> Result<Vec<u8>> {
         let stream = self.stream.as_mut().unwrap();
         stream.write_all(&encode_local(service.as_bytes()))?;

@@ -16,8 +16,16 @@ pub fn run(client: &mut AdbClient, serial: Option<&str>, remote: &str, local: &s
     let mut stream = client.take_stream();
 
     let stat = sync_stat(&mut stream, remote)?;
+    // 目标已存在且是目录时，与官方一致放到 `<dir>/<remote 的 basename>`。
+    let local_path = Path::new(local);
+    let target = if local_path.is_dir() {
+        let base = remote.rsplit('/').next().unwrap_or(remote);
+        local_path.join(base)
+    } else {
+        local_path.to_path_buf()
+    };
     let mut total = 0u64;
-    pull_recursive(&mut stream, remote, Path::new(local), stat, &mut total)?;
+    pull_recursive(&mut stream, remote, &target, stat, &mut total)?;
 
     let _ = sync_quit(&mut stream);
     eprintln!("\npull {remote} -> {local} complete ({total} bytes)");
@@ -34,7 +42,7 @@ fn pull_recursive<S: std::io::Read + std::io::Write + Unpin>(
     if stat.is_dir() {
         std::fs::create_dir_all(local)?;
         let entries = sync_list(stream, remote)?;
-        for entry in &entries {
+        for entry in entries.iter().filter(|e| e.name != "." && e.name != "..") {
             let child_remote = format!("{}/{}", remote.trim_end_matches('/'), entry.name);
             let child_local = local.join(&entry.name);
             let child_stat = sync_stat(stream, &child_remote)?;

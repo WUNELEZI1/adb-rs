@@ -20,7 +20,7 @@ pub fn run(client: &mut AdbClient, serial: Option<&str>, remote: &str, opts: LsO
     client.transport(&serial)?;
     client.open_device_service("sync:")?;
     let mut stream = client.take_stream();
-    list_recursive(&mut stream, remote, &opts, 0)?;
+    list_recursive(&mut stream, remote, &opts)?;
     let _ = sync_quit(&mut stream);
     Ok(())
 }
@@ -29,7 +29,6 @@ fn list_recursive<S: std::io::Read + std::io::Write + Unpin>(
     stream: &mut S,
     path: &str,
     opts: &LsOpts,
-    depth: usize,
 ) -> Result<()> {
     let entries = sync_list(stream, path)?;
     for entry in &entries {
@@ -40,12 +39,16 @@ fn list_recursive<S: std::io::Read + std::io::Write + Unpin>(
                 entry.mode, entry.size, entry.mtime, entry.name
             );
         } else {
-            let _ = depth;
-            println!("{}", entry.name);
+            // 官方 `adb ls` 的默认格式：mode/size/mtime 各 8 位十六进制 + 名字。
+            println!(
+                "{:08x} {:08x} {:08x} {}",
+                entry.mode, entry.size as u32, entry.mtime as u32, entry.name
+            );
         }
-        if opts.recursive && entry.is_dir() {
+        // "." / ".." 也在列表里，递归时必须跳过，否则原地打转。
+        if opts.recursive && entry.is_dir() && entry.name != "." && entry.name != ".." {
             println!("{}:", child);
-            list_recursive(stream, &child, opts, depth + 1)?;
+            list_recursive(stream, &child, opts)?;
         }
     }
     Ok(())

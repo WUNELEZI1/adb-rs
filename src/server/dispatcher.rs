@@ -193,15 +193,24 @@ pub fn handle_connection(
                 write_okay_data(&mut stream, out.as_bytes())?;
             }
             HostService::ForwardRemove(local) => {
-                // Idempotent remove: OKAY even if nothing matched, like adb.
-                if let Some(port) = parse_local_port(&local) {
+                // 官方对不存在的转发返回 FAIL（"listener '<spec>' not found"，
+                // 退出码 1），并不幂等。
+                let port = parse_local_port(&local);
+                let removed = port.and_then(|port| {
                     let mut fwd = forwards().lock().unwrap();
-                    if let Some(pos) = fwd.iter().position(|e| e.local_port == port) {
-                        let e = fwd.remove(pos);
+                    fwd.iter()
+                        .position(|e| e.local_port == port)
+                        .map(|pos| fwd.remove(pos))
+                });
+                match removed {
+                    Some(e) => {
                         stop_forward(e);
+                        write_okay_data(&mut stream, b"OK")?;
+                    }
+                    None => {
+                        stream.write_all(&encode_fail(&format!("listener '{local}' not found")))?
                     }
                 }
-                write_okay_data(&mut stream, b"OK")?;
             }
             HostService::ForwardRemoveAll => {
                 for e in forwards().lock().unwrap().drain(..) {
@@ -248,7 +257,17 @@ pub fn handle_connection(
 }
 
 fn handle_connect(stream: &mut TcpStream, manager: &DeviceManager, target: &str) -> Result<()> {
-    let addr = parse_target_addr(target).context("invalid connect target")?;
+    // 解析失败必须回 FAIL：直接 `?` 会断开连接，客户端只能看到 EOF，
+    // 报出 "failed to fill whole buffer" 这种误导性错误。
+    let addr = match parse_target_addr(target) {
+        Ok(a) => a,
+        Err(e) => {
+            stream.write_all(&encode_fail(&format!(
+                "failed to resolve host: '{target}': {e}"
+            )))?;
+            return Ok(());
+        }
+    };
     match manager.connect_tcp(addr) {
         Ok(()) => {
             let msg = format!("connected to {target}\n");
@@ -321,6 +340,8 @@ fn handle_forward(
             None => Rebind::None,
         }
     };
+    // 已有同端口转发时，官方 adb 的 rebind 不返回端口（空负载）。
+    let rebound = matches!(&action, Rebind::Handle(..));
     match action {
         Rebind::Conflict => {
             stream.write_all(&encode_fail(&format!(
@@ -383,7 +404,11 @@ fn handle_forward(
         handle,
     });
 
-    let msg = format!("{local_port}\n");
+    let msg = if rebound {
+        String::new()
+    } else {
+        format!("{local_port}\n")
+    };
     write_okay_data(stream, msg.as_bytes())?;
     Ok(())
 }

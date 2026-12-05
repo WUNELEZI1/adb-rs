@@ -150,10 +150,9 @@ pub fn sync_list<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<
                 let mut body = Vec::with_capacity(16 + name_len);
                 body.extend_from_slice(&hdr);
                 body.extend_from_slice(&name);
-                let entry = parse_dent(&body)?;
-                if entry.name != "." && entry.name != ".." {
-                    out.push(entry);
-                }
+                // 保留 "." 与 ".."：官方 `adb ls` 会列出它们；递归调用方
+                // 自己负责跳过，避免无限递归。
+                out.push(parse_dent(&body)?);
             }
             b"FAIL" => {
                 let mut l = [0u8; 4];
