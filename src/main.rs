@@ -51,18 +51,68 @@ pub enum Commands {
         term: Option<String>,
         cols: Option<u16>,
         rows: Option<u16>,
+        pty: bool,
+        no_pty: bool,
+        no_stdin: bool,
+        no_exit_code: bool,
+        escape: Option<String>,
         command: Vec<String>,
     },
     Push {
-        local: String,
+        locals: Vec<String>,
         remote: String,
+        sync: bool,
     },
     Pull {
-        remote: String,
+        remotes: Vec<String>,
         local: String,
+        preserve: bool,
+    },
+    Sync {
+        list: bool,
+        partitions: Vec<String>,
     },
     Install {
         apk: String,
+        opts: command::install::InstallOpts,
+    },
+    InstallMultiple {
+        apks: Vec<String>,
+        opts: command::install::InstallOpts,
+    },
+    Uninstall {
+        keep_data: bool,
+        package: String,
+    },
+    GetState,
+    GetSerialNo,
+    GetDevPath,
+    StartServer,
+    Remount {
+        force: bool,
+    },
+    DisableVerity,
+    EnableVerity,
+    Keygen {
+        file: String,
+    },
+    Bugreport {
+        path: Option<String>,
+    },
+    Usb,
+    Reconnect {
+        target: Option<String>,
+    },
+    Attach,
+    Detach,
+    Sideload {
+        file: String,
+    },
+    Mdns {
+        check: bool,
+    },
+    Pair {
+        args: Vec<String>,
     },
     Reboot {
         mode: Option<String>,
@@ -114,7 +164,7 @@ pub enum Commands {
 }
 
 /// Options that consume the following token as their value.
-const VALUE_OPTIONS: &[&str] = &["--term", "--cols", "--rows", "--timeout", "--remove"];
+const VALUE_OPTIONS: &[&str] = &["--term", "--cols", "--rows", "--timeout", "--remove", "-e"];
 
 struct SubArgs {
     positional: Vec<String>,
@@ -194,6 +244,19 @@ fn opt_u16(args: &SubArgs, name: &str) -> Result<Option<u16>> {
     }
 }
 
+/// 解析 install / install-multiple 的标志位。
+fn install_opts(args: &SubArgs) -> command::install::InstallOpts {
+    command::install::InstallOpts {
+        replace: args.has(&["-r"]),
+        downgrade: args.has(&["-d"]),
+        grant: args.has(&["-g"]),
+        test_only: args.has(&["-t"]),
+        sdcard: args.has(&["-s"]),
+        forward_lock: args.has(&["-l"]),
+        instant: args.has(&["--instant"]),
+    }
+}
+
 fn parse_cli(raw: &[String]) -> Result<Cli> {
     let mut serial: Option<String> = None;
     let mut debug = false;
@@ -249,19 +312,86 @@ fn parse_cli(raw: &[String]) -> Result<Cli> {
             term: args.value(&["--term"]),
             cols: opt_u16(&args, "--cols")?,
             rows: opt_u16(&args, "--rows")?,
+            pty: args.has(&["-t"]),
+            no_pty: args.has(&["-T"]),
+            no_stdin: args.has(&["-n"]),
+            no_exit_code: args.has(&["-x"]),
+            escape: args.value(&["-e"]),
             command: p.clone(),
         },
-        "push" => Commands::Push {
-            local: need(&args, 0, "local", "push")?,
-            remote: need(&args, 1, "remote", "push")?,
-        },
-        "pull" => Commands::Pull {
-            remote: need(&args, 0, "remote", "pull")?,
-            local: need(&args, 1, "local", "pull")?,
+        "push" => {
+            if p.len() < 2 {
+                crate::bail!("usage: adb-rs push [--sync] LOCAL... REMOTE");
+            }
+            let (locals, rest) = p.split_at(p.len() - 1);
+            Commands::Push {
+                locals: locals.to_vec(),
+                remote: rest[0].clone(),
+                sync: args.has(&["--sync"]),
+            }
+        }
+        "pull" => {
+            if p.len() < 2 {
+                crate::bail!("usage: adb-rs pull [-a] REMOTE... LOCAL");
+            }
+            let (remotes, rest) = p.split_at(p.len() - 1);
+            Commands::Pull {
+                remotes: remotes.to_vec(),
+                local: rest[0].clone(),
+                preserve: args.has(&["-a"]),
+            }
+        }
+        "sync" => Commands::Sync {
+            list: args.has(&["-l"]),
+            partitions: p.clone(),
         },
         "install" => Commands::Install {
             apk: need(&args, 0, "apk", "install")?,
+            opts: install_opts(&args),
         },
+        "install-multiple" | "install-multi-package" => Commands::InstallMultiple {
+            apks: {
+                if p.is_empty() {
+                    crate::bail!("install-multiple requires at least one APK");
+                }
+                p.clone()
+            },
+            opts: install_opts(&args),
+        },
+        "uninstall" => Commands::Uninstall {
+            keep_data: args.has(&["-k"]),
+            package: need(&args, 0, "package", "uninstall")?,
+        },
+        "get-state" => Commands::GetState,
+        "get-serialno" => Commands::GetSerialNo,
+        "get-devpath" => Commands::GetDevPath,
+        "start-server" => Commands::StartServer,
+        "remount" => Commands::Remount {
+            force: args.has(&["-R"]),
+        },
+        "disable-verity" => Commands::DisableVerity,
+        "enable-verity" => Commands::EnableVerity,
+        "keygen" => Commands::Keygen {
+            file: need(&args, 0, "file", "keygen")?,
+        },
+        "bugreport" => Commands::Bugreport {
+            path: p.first().cloned(),
+        },
+        "usb" => Commands::Usb,
+        "reconnect" => Commands::Reconnect {
+            target: p.first().cloned(),
+        },
+        "attach" => Commands::Attach,
+        "detach" => Commands::Detach,
+        "sideload" => Commands::Sideload {
+            file: need(&args, 0, "file", "sideload")?,
+        },
+        "mdns" => match p.first().map(|s| s.as_str()) {
+            Some("check") => Commands::Mdns { check: true },
+            Some("services") => Commands::Mdns { check: false },
+            _ => crate::bail!("usage: adb-rs mdns check|services"),
+        },
+        "pair" => Commands::Pair { args: p.clone() },
         "reboot" => Commands::Reboot {
             mode: p.first().cloned(),
         },
@@ -447,6 +577,21 @@ fn main() -> Result<()> {
         // `emu` 直接连模拟器控制台（5554），不需要本地 server；
         // 放在创建 client 之前，避免因 5037 被官方 adb 占用而无法使用。
         Commands::Emu { command } => command::emu::run(&command)?,
+        Commands::Keygen { file } => command::extra::keygen(&file)?,
+        Commands::Mdns { check } => {
+            if check {
+                command::mdns::check()?
+            } else {
+                command::mdns::services()?
+            }
+        }
+        Commands::Pair { args } => {
+            let _ = args;
+            crate::bail!(
+                "`pair` needs SPAKE2 + TLS (Android 11 无线调试配对), which adb-rs does not implement \
+                 yet; pair once with the official adb, then use `adb-rs connect <ip:port>`"
+            );
+        }
         other => {
             let mut client = client::AdbClient::connect(cli.debug)?;
             match other {
@@ -466,22 +611,95 @@ fn main() -> Result<()> {
                     term,
                     cols,
                     rows,
+                    pty,
+                    no_pty,
+                    no_stdin,
+                    no_exit_code,
+                    escape,
                 } => command::shell::run(
                     &mut client,
                     cli.serial.as_deref(),
                     command,
-                    term.as_deref(),
-                    cols,
-                    rows,
+                    command::shell::ShellOpts {
+                        term,
+                        cols,
+                        rows,
+                        // --cols/--rows 隐含要 PTY（本实现的扩展），-T 可显式关闭。
+                        pty: (pty || cols.is_some() || rows.is_some()) && !no_pty,
+                        no_stdin,
+                        no_exit_code,
+                        escape: escape.and_then(|s| s.as_bytes().first().copied()),
+                    },
                 )?,
-                Commands::Push { local, remote } => {
-                    command::push::run(&mut client, cli.serial.as_deref(), &local, &remote)?
+                Commands::Push {
+                    locals,
+                    remote,
+                    sync,
+                } => command::push::run(
+                    &mut client,
+                    cli.serial.as_deref(),
+                    &locals,
+                    &remote,
+                    command::push::PushOpts { sync },
+                )?,
+                Commands::Pull {
+                    remotes,
+                    local,
+                    preserve,
+                } => command::pull::run(
+                    &mut client,
+                    cli.serial.as_deref(),
+                    &remotes,
+                    &local,
+                    command::pull::PullOpts {
+                        preserve_times: preserve,
+                    },
+                )?,
+                Commands::Sync { list, partitions } => {
+                    command::extra::sync(&mut client, cli.serial.as_deref(), list, &partitions)?
                 }
-                Commands::Pull { remote, local } => {
-                    command::pull::run(&mut client, cli.serial.as_deref(), &remote, &local)?
+                Commands::Install { apk, opts } => {
+                    command::install::run(&mut client, cli.serial.as_deref(), &apk, opts)?
                 }
-                Commands::Install { apk } => {
-                    command::install::run(&mut client, cli.serial.as_deref(), &apk)?
+                Commands::InstallMultiple { apks, opts } => {
+                    command::install::run_multiple(&mut client, cli.serial.as_deref(), &apks, opts)?
+                }
+                Commands::Uninstall { keep_data, package } => command::extra::uninstall(
+                    &mut client,
+                    cli.serial.as_deref(),
+                    keep_data,
+                    &package,
+                )?,
+                Commands::GetState => {
+                    command::extra::get_state(&mut client, cli.serial.as_deref())?
+                }
+                Commands::GetSerialNo => {
+                    command::extra::get_serialno(&mut client, cli.serial.as_deref())?
+                }
+                Commands::GetDevPath => {
+                    command::extra::get_devpath(&mut client, cli.serial.as_deref())?
+                }
+                Commands::StartServer => command::extra::start_server(&mut client)?,
+                Commands::Remount { force } => {
+                    command::extra::remount(&mut client, cli.serial.as_deref(), force)?
+                }
+                Commands::DisableVerity => {
+                    command::extra::verity(&mut client, cli.serial.as_deref(), true)?
+                }
+                Commands::EnableVerity => {
+                    command::extra::verity(&mut client, cli.serial.as_deref(), false)?
+                }
+                Commands::Bugreport { path } => {
+                    command::extra::bugreport(&mut client, cli.serial.as_deref(), path.as_deref())?
+                }
+                Commands::Usb => command::extra::usb(&mut client)?,
+                Commands::Reconnect { target } => {
+                    command::extra::reconnect(&mut client, target.as_deref())?
+                }
+                Commands::Attach => command::extra::attach(&mut client)?,
+                Commands::Detach => command::extra::detach(&mut client)?,
+                Commands::Sideload { file } => {
+                    command::extra::sideload(&mut client, cli.serial.as_deref(), &file)?
                 }
                 Commands::Reboot { mode } => {
                     command::reboot::run(&mut client, cli.serial.as_deref(), mode.as_deref())?
@@ -510,8 +728,11 @@ fn main() -> Result<()> {
                 Commands::Screencap { output } => {
                     command::screencap::run(&mut client, cli.serial.as_deref(), output.as_deref())?
                 }
-                // Emu 已在创建 client 之前处理。
+                // Emu / Keygen 已在创建 client 之前处理。
                 Commands::Emu { .. } => unreachable!(),
+                Commands::Keygen { .. } => unreachable!(),
+                Commands::Mdns { .. } => unreachable!(),
+                Commands::Pair { .. } => unreachable!(),
                 Commands::Jdwp => command::jdwp::run(&mut client, cli.serial.as_deref())?,
                 Commands::Tcpip { port } => {
                     command::tcpip::run(&mut client, cli.serial.as_deref(), port)?

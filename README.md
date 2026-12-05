@@ -26,13 +26,28 @@
 ## 命令
 
 ```
-adb-rs devices                          列出设备
+adb-rs devices [-l]                     列出设备（-l 含 product/model/transport_id）
+adb-rs get-state / get-serialno / get-devpath
+                                        查询设备状态 / 串号 / 传输路径
+adb-rs start-server                     确保 server 在运行
 adb-rs shell [cmd...]                   交互式 shell 或单条命令（支持 shell v2）
 adb-rs push <local> <remote>            推送文件/目录
 adb-rs pull <remote> <local>            拉取文件/目录
-adb-rs install <apk>                    安装 APK
+adb-rs install [-rdsg] [--instant] <apk>
+                                        安装 APK（-r 覆盖、-d 降级、-g 授权）
+adb-rs install-multiple <apk>...        分包安装（split APK）
+adb-rs uninstall [-k] <pkg>             卸载应用
+adb-rs bugreport [path]                 生成诊断包并拉回本地
+adb-rs sync [-l] [partition...]         同步 $ANDROID_PRODUCT_OUT 到设备
 adb-rs logcat / screencap / ls / jdwp   常用设备服务
 adb-rs forward / reverse                端口转发
+adb-rs usb / reconnect / attach / detach
+                                        传输方式切换与重连
+adb-rs remount / disable-verity / enable-verity
+                                        系统分区读写与 verity
+adb-rs keygen <file>                    生成 ADB 密钥对
+adb-rs mdns check|services              无线调试的服务发现
+adb-rs sideload <zip>                   sideload OTA 包（设备需在 sideload 模式）
 adb-rs root / unroot / reboot / tcpip   设备控制
 adb-rs emu <cmd>                        模拟器控制台
 adb-rs wait-for-device [kind]           等待设备上线
@@ -104,8 +119,11 @@ ls / screencap / forward / reverse / logcat …）输出与哈希完全一致，
 ## 已知限制
 
 - server 默认监听 `127.0.0.1:5037`，与 Google adb 互斥；若端口被占用，请先 `adb kill-server`。
-- 仅实现 SYNC v1：未支持 `sendrecv_v2` / `stat_v2` / `ls_v2`，`ls` 为每条目一次 `STAT`，
-  大文件分块 64 KiB（官方 v2 可用 1 MiB）；功能不受影响，往返次数偏多。
+- 文件传输在设备支持时使用 `sendrecv_v2`（>64 KiB 的文件）与 `stat_v2`；
+  `ls` 仍走 SYNC v1 的 `LIST`（未实现 `ls_v2`），每条目一次 `STAT`。
+- `-z/-Z`（brotli/lz4/zstd 压缩）尚未实现：v2 的 flags 固定为 0（不压缩）。
+- `pair`（Android 11 无线调试配对）未实现：需要 SPAKE2 + TLS 与真机验证；
+  可先用官方 adb 配对一次，再用 `adb-rs connect <ip:port>`。
 - `ls -l` 的 `total` 行按字节折算，官方取 `st_blocks`，数值不同（SYNC v1 无块数字段）。
 - USB 实际收发仍需 Windows 真机；Wine 只能验证到枚举路径与 TCP 设备的完整流程
   （TCP 与 USB 共用同一套 transport / 协议层）。

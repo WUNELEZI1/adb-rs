@@ -108,6 +108,23 @@ impl AuthKey {
         }
     }
 
+    /// 生成一对新密钥并落盘：`path` 为私钥（PKCS#8 PEM），`path.pub`
+    /// 为 ADB 公钥格式（base64 + 注释），与官方 `adb keygen` 一致。
+    pub fn generate_to(path: &std::path::Path) -> Result<Self> {
+        let key = Self::generate()?;
+        if let Some(parent) = path.parent() {
+            create_private_dir(parent);
+        }
+        write_private_file(path, serialize_key_file(&key.private))?;
+        let pub_path = path.with_extension("pub");
+        let mut pub_text = key.public_key_string.clone();
+        if !pub_text.ends_with('\n') {
+            pub_text.push('\n');
+        }
+        std::fs::write(&pub_path, pub_text).context("write adb public key")?;
+        Ok(key)
+    }
+
     /// Sign an ADB auth token with SHA1 + PKCS#1 v1.5.
     ///
     /// Per the AOSP implementation, the device only ever verifies the signature

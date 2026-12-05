@@ -156,6 +156,18 @@ impl AdbClient {
         Ok(data)
     }
 
+    /// 设备声明的特性列表（来自 CNXN banner），失败时返回空集。
+    pub fn device_features(&mut self, serial: &str) -> Vec<String> {
+        match self.host_command(&format!("host:device-features:{serial}")) {
+            Ok(d) => String::from_utf8_lossy(&d)
+                .split(',')
+                .filter(|x| !x.is_empty())
+                .map(|x| x.to_string())
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// Select a device transport. After this, the socket expects exactly one
     /// device-service message, then switches to raw device streaming.
     pub fn transport(&mut self, serial: &str) -> Result<()> {

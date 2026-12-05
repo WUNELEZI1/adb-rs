@@ -1,50 +1,119 @@
-//! `adb shell [command...]` — implemented over the Shell v2 protocol so that
-//! `stdout` and `stderr` are delivered separately and the command's exit code
-//! is reported (the legacy `shell:` service cannot do either).
+//! `adb shell [options] [command...]`
+//!
+//! 默认走 Shell v2（stdout/stderr 分离 + 退出码）。`-x` 退回 v1 原始流，
+//! `-t` 请求远端 PTY（全屏程序需要），`-n` 不转发本地 stdin，
+//! `-e <char>` 指定交互式会话的退出字符。
 
 use std::sync::Arc;
 
-use crate::error::Result;
-use std::io::{Read, Write};
-
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
+use crate::error::Result;
 use crate::protocol::shell_v2::{ShellV2Id, decode_frame, encode_message, shell_v2_service};
+use std::io::{Read, Write};
+
+#[derive(Debug, Default, Clone)]
+pub struct ShellOpts {
+    pub term: Option<String>,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+    /// `-t`：请求远端 PTY。
+    pub pty: bool,
+    /// `-n`：不转发 stdin。
+    pub no_stdin: bool,
+    /// `-x`：关闭退出码与 stdout/stderr 分离，使用旧的 `shell:` 服务。
+    pub no_exit_code: bool,
+    /// `-e <char>`：交互式会话的退出字符。
+    pub escape: Option<u8>,
+}
 
 pub fn run(
     client: &mut AdbClient,
     serial: Option<&str>,
     command: Vec<String>,
-    term: Option<&str>,
-    cols: Option<u16>,
-    rows: Option<u16>,
+    opts: ShellOpts,
 ) -> Result<()> {
     let serial = resolve_serial(client, serial)?;
-    client.transport(&serial)?;
-
-    let service = if command.is_empty() {
-        shell_v2_service("", term, cols, rows)
+    if opts.no_exit_code {
+        run_v1(client, &serial, &command.join(" "), &opts)
     } else {
-        shell_v2_service(&command.join(" "), term, cols, rows)
-    };
+        run_v2(client, &serial, &command.join(" "), &opts)
+    }
+}
+
+/// 旧协议：`shell:<cmd>` 原始字节流，没有退出码与 stderr 分离。
+fn run_v1(client: &mut AdbClient, serial: &str, command: &str, opts: &ShellOpts) -> Result<()> {
+    client.transport(serial)?;
+    client.open_device_service(&format!("shell:{command}"))?;
+    let stream = client.take_stream();
+    let mut cw = stream.try_clone()?;
+    let mut cr = stream;
+
+    let reader = std::thread::spawn(move || {
+        let mut out = std::io::stdout();
+        let mut buf = [0u8; 8192];
+        loop {
+            match cr.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if out.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                    let _ = out.flush();
+                }
+            }
+        }
+    });
+
+    if !opts.no_stdin {
+        let escape = opts.escape;
+        let _ = std::thread::spawn(move || {
+            let mut stdin = std::io::stdin();
+            let mut buf = [0u8; 8192];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let end = escape
+                            .and_then(|e| buf[..n].iter().position(|b| *b == e))
+                            .unwrap_or(n);
+                        if end > 0 && cw.write_all(&buf[..end]).is_err() {
+                            return;
+                        }
+                        if end < n {
+                            return; // 命中退出字符
+                        }
+                    }
+                }
+            }
+        });
+    }
+    let _ = reader.join();
+    Ok(())
+}
+
+fn run_v2(client: &mut AdbClient, serial: &str, command: &str, opts: &ShellOpts) -> Result<()> {
+    client.transport(serial)?;
+    let service = shell_v2_service(
+        command,
+        opts.term.as_deref(),
+        opts.cols,
+        opts.rows,
+        opts.pty,
+    );
     client.open_device_service(&service)?;
     let stream = client.take_stream();
     let mut cw = stream;
     let mut cr = cw.try_clone()?;
 
-    // If a PTY size was requested, tell the device up front via a v2
-    // WindowSizeChange frame (rows, cols, width_px=0, height_px=0).
-    if cols.is_some() || rows.is_some() {
-        let rows = rows.unwrap_or(0);
-        let cols = cols.unwrap_or(0);
-        let msg = crate::protocol::shell_v2::window_size(rows, cols);
+    // 终端尺寸：设备端 PTY 建立后按这个尺寸初始化。
+    if opts.cols.is_some() || opts.rows.is_some() {
+        let msg =
+            crate::protocol::shell_v2::window_size(opts.rows.unwrap_or(0), opts.cols.unwrap_or(0));
         cw.write_all(&msg)?;
     }
 
     let exit_code = Arc::new(std::sync::Mutex::new(None));
-
-    // Reader: decode Shell v2 frames from the device, route stdout/stderr,
-    // and capture the exit code.
     let exit_code_r = exit_code.clone();
     let reader = std::thread::spawn(move || {
         let mut buf: Vec<u8> = Vec::new();
@@ -57,7 +126,6 @@ pub fn run(
                 Ok(n) => n,
             };
             buf.extend_from_slice(&chunk[..n]);
-            // Decode as many complete frames as are buffered.
             while let Some((frame, consumed)) = decode_frame(&buf) {
                 buf.drain(..consumed);
                 match frame.id {
@@ -74,49 +142,47 @@ pub fn run(
                         let _ = stderr.flush();
                     }
                     ShellV2Id::Exit => {
-                        // AOSP sends exactly one byte. Keep draining frames
-                        // until the transport closes so trailing output is not lost.
                         let code = frame.payload.first().copied().unwrap_or(255);
                         *exit_code_r.lock().unwrap() = Some(i32::from(code));
                     }
-                    // Stdin/CloseStdin/WindowSize are host→device only;
-                    // ignore anything unexpected.
                     _ => {}
                 }
             }
         }
     });
 
-    // Writer: 始终把本地 stdin 泵给设备（与官方一致：`echo x | adb shell cat`
-    // 要能工作），读到 EOF 后补一个 CloseStdin。命令很短时设备可能先关闭流，
-    // 此时写入失败直接退出；主线程也不会 join 这个线程（stdin 可能一直阻塞）。
-    let writer = std::thread::spawn(move || {
-        let mut stdin = std::io::stdin();
-        let mut chunk = [0u8; 8192];
-        loop {
-            match stdin.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let frame = encode_message(ShellV2Id::Stdin, &chunk[..n]);
-                    if cw.write_all(&frame).is_err() {
-                        return;
+    if opts.no_stdin {
+        let _ = cw.write_all(&encode_message(ShellV2Id::CloseStdin, &[]));
+    } else {
+        let escape = opts.escape;
+        // 独立线程读 stdin（可能永久阻塞），主线程只等设备侧结束。
+        let _ = std::thread::spawn(move || {
+            let mut stdin = std::io::stdin();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stdin.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let end = escape
+                            .and_then(|e| chunk[..n].iter().position(|b| *b == e))
+                            .unwrap_or(n);
+                        if end > 0 {
+                            let frame = encode_message(ShellV2Id::Stdin, &chunk[..end]);
+                            if cw.write_all(&frame).is_err() {
+                                return;
+                            }
+                        }
+                        if end < n {
+                            break; // 命中退出字符
+                        }
                     }
                 }
             }
-        }
-        let _ = cw.write_all(&encode_message(ShellV2Id::CloseStdin, &[]));
-    });
+            let _ = cw.write_all(&encode_message(ShellV2Id::CloseStdin, &[]));
+        });
+    }
 
-    // If the device closes an interactive shell while local stdin is still open,
-    // joining both tasks would hang forever. Once the reader ends, cancel stdin;
-    // if stdin ends first, keep reading until the remote command exits.
-    // 同步版：等 reader 结束；writer 是独立线程（可能在读 stdin），
-    // detach 即可 —— 进程随后退出，不会留下僵尸。
     let _ = reader.join();
-    drop(writer);
-
-    // Mirror `adb shell`: propagate the one-byte remote status. A stream that
-    // ends without an Exit frame is an abnormal termination and returns 255.
     let code = exit_code.lock().unwrap().unwrap_or(255);
     if code != 0 {
         std::process::exit(code);

@@ -44,6 +44,18 @@ pub enum HostService {
     /// `host:forward:remove-all` — remove every forward.
     ForwardRemoveAll,
     GetState(String),
+    /// `host:device-features:<serial>` — 设备在 CNXN banner 里声明的特性。
+    DeviceFeatures(String),
+    /// `host:get-devpath:<serial>` — 传输路径（TCP 设备无路径，返回 unknown）。
+    GetDevPath(String),
+    /// `host:usb` — 让设备重启 adbd 并监听 USB。
+    Usb,
+    /// `host:reconnect[:device|offline]` — 断开传输以触发重连。
+    Reconnect(String),
+    /// `host:attach` — 重新枚举并接管 USB 设备。
+    Attach,
+    /// `host:detach` — 释放当前 USB 设备。
+    Detach,
     /// Identity probe: only `adb-rs` answers this. Lets the client confirm the
     /// daemon on port 5037 is ours and not a foreign `adb.exe`.
     Probe,
@@ -87,6 +99,18 @@ pub fn parse_host(service: &str) -> Option<HostService> {
                 HostService::ListForward
             } else if let Some(rest) = s.strip_prefix("get-state:") {
                 HostService::GetState(rest.to_string())
+            } else if let Some(rest) = s.strip_prefix("device-features:") {
+                HostService::DeviceFeatures(rest.to_string())
+            } else if let Some(rest) = s.strip_prefix("get-devpath:") {
+                HostService::GetDevPath(rest.to_string())
+            } else if s == "usb" || s == "usb:" {
+                HostService::Usb
+            } else if let Some(rest) = s.strip_prefix("reconnect") {
+                HostService::Reconnect(rest.strip_prefix(':').unwrap_or("").to_string())
+            } else if s == "attach" {
+                HostService::Attach
+            } else if s == "detach" {
+                HostService::Detach
             } else if s == "adb-rs" {
                 HostService::Probe
             } else {
