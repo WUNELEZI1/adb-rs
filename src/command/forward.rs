@@ -10,6 +10,7 @@
 use crate::error::Result;
 
 use crate::client::AdbClient;
+use crate::command::resolve_serial;
 
 /// Parsed `forward` subcommand.
 pub enum ForwardArgs {
@@ -23,7 +24,13 @@ pub enum ForwardArgs {
     },
 }
 
-pub fn run(client: &mut AdbClient, args: &ForwardArgs) -> Result<()> {
+pub fn run(client: &mut AdbClient, serial: Option<&str>, args: &ForwardArgs) -> Result<()> {
+    // 带上设备序列号（`host-serial:<serial>:forward:`），与 AOSP 客户端一致：
+    // 这样多设备时转发绑定到明确目标，`--list` 也能显示归属设备。
+    let target = match args {
+        ForwardArgs::Forward { .. } => Some(resolve_serial(client, serial)?),
+        _ => None,
+    };
     let service = match args {
         ForwardArgs::List => "host:list-forward".to_string(),
         ForwardArgs::Remove(local) => format!("host:forward:remove:{local}"),
@@ -34,15 +41,19 @@ pub fn run(client: &mut AdbClient, args: &ForwardArgs) -> Result<()> {
             no_rebind,
         } => {
             let bind = if *no_rebind { "norebind:" } else { "" };
-            format!("host:forward:{bind}{local};{remote}")
+            match &target {
+                Some(s) => format!("host-serial:{s}:forward:{bind}{local};{remote}"),
+                None => format!("host:forward:{bind}{local};{remote}"),
+            }
         }
     };
     let data = client.host_command(&service)?;
     let text = String::from_utf8_lossy(&data);
-    if matches!(args, ForwardArgs::List) {
-        print!("List of forward connections\n{text}");
-    } else {
-        print!("{text}");
+    // 与官方一致：`--list` 输出 `<serial> <local> <remote>` 行（无表头），
+    // `--remove` / `--remove-all` 静默成功。
+    match args {
+        ForwardArgs::Remove(_) | ForwardArgs::RemoveAll => {}
+        _ => print!("{text}"),
     }
     Ok(())
 }

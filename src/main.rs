@@ -557,7 +557,7 @@ fn main() -> Result<()> {
                             no_rebind,
                         }
                     };
-                    command::forward::run(&mut client, &args)?
+                    command::forward::run(&mut client, cli.serial.as_deref(), &args)?
                 }
                 Commands::Root => command::root::run(&mut client, cli.serial.as_deref(), false)?,
                 Commands::Unroot => command::root::run(&mut client, cli.serial.as_deref(), true)?,

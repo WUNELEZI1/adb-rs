@@ -19,6 +19,8 @@ use crate::transport::{DeviceConnection, StreamReader, StreamWriter};
 
 /// One registered `forward` entry, owned by the server process.
 struct ForwardEntry {
+    /// 该转发绑定的设备序列号（`host-serial:<serial>:forward:` 形式）。
+    serial: Option<String>,
     local_port: u16,
     remote_spec: String,
     /// 通知 accept 线程退出（同步线程无法 abort）。
@@ -129,6 +131,12 @@ pub fn handle_connection(
                 break;
             }
             HostService::SerialService { serial, service } => {
+                // `host-serial:<serial>:forward:<spec>` 仍然是 host 服务：
+                // 必须由本 server 建监听，而不是当成设备服务透传。
+                if let Some(spec) = service.strip_prefix("forward:") {
+                    handle_forward(&mut stream, &manager, spec, Some(&serial))?;
+                    break;
+                }
                 let conn = match manager.get(&serial) {
                     Some(c) => c,
                     None => {
@@ -171,12 +179,16 @@ pub fn handle_connection(
                 break;
             }
             HostService::Forward(spec) => {
-                handle_forward(&mut stream, &manager, &spec)?;
+                handle_forward(&mut stream, &manager, &spec, None)?;
             }
             HostService::ListForward => {
                 let mut out = String::new();
                 for e in forwards().lock().unwrap().iter() {
-                    out.push_str(&format!("any\ttcp:{}\t{}\n", e.local_port, e.remote_spec));
+                    let serial = e.serial.as_deref().unwrap_or("any");
+                    out.push_str(&format!(
+                        "{} tcp:{} {}\n",
+                        serial, e.local_port, e.remote_spec
+                    ));
                 }
                 write_okay_data(&mut stream, out.as_bytes())?;
             }
@@ -267,7 +279,12 @@ fn handle_disconnect(stream: &mut TcpStream, manager: &DeviceManager, target: &s
     Ok(())
 }
 
-fn handle_forward(stream: &mut TcpStream, manager: &DeviceManager, spec: &str) -> Result<()> {
+fn handle_forward(
+    stream: &mut TcpStream,
+    manager: &DeviceManager,
+    spec: &str,
+    serial: Option<&str>,
+) -> Result<()> {
     // `norebind:` forbids replacing an existing forward on the same local
     // port; a plain forward replaces it — matching AOSP `handle_forward_request`.
     let norebind = spec.strip_prefix("norebind:").is_some();
@@ -359,13 +376,14 @@ fn handle_forward(stream: &mut TcpStream, manager: &DeviceManager, spec: &str) -
     });
 
     forwards().lock().unwrap().push(ForwardEntry {
+        serial: serial.map(|s| s.to_string()),
         local_port,
         remote_spec: fmt_remote.clone(),
         stop,
         handle,
     });
 
-    let msg = format!("0\tforward tcp:{local_port} ; {fmt_remote}\n");
+    let msg = format!("{local_port}\n");
     write_okay_data(stream, msg.as_bytes())?;
     Ok(())
 }

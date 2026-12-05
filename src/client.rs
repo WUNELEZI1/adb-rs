@@ -181,6 +181,55 @@ impl AdbClient {
     }
 }
 
+/// 读取设备服务 OPEN 之后的状态帧：`OKAY`/`FAIL` + 4 位十六进制长度 + 负载。
+///
+/// 用于接管裸流后仍需先消费状态行的命令（如 `reverse:`）。
+pub fn read_stream_status(stream: &mut TcpStream) -> Result<Vec<u8>> {
+    // adbd 对 `reverse:` 的两种回复（真机实测）：
+    //   * 绑定/删除：`OKAY` + 4 位十六进制长度 + 负载
+    //   * 列表：      4 位十六进制长度 + 负载（没有 OKAY 前缀）
+    let mut head = [0u8; 4];
+    stream.read_exact(&mut head)?;
+    match &head {
+        b"OKAY" => {
+            // 绑定类回复是 `OKAY` + 4 位十六进制长度 + 负载；
+            // `killforward*` 只回 4 字节 `OKAY` 就关闭，没有长度字段。
+            let mut len4 = [0u8; 4];
+            if stream.read_exact(&mut len4).is_err() {
+                return Ok(Vec::new());
+            }
+            match std::str::from_utf8(&len4)
+                .ok()
+                .and_then(|t| usize::from_str_radix(t, 16).ok())
+            {
+                Some(n) => {
+                    let mut buf = vec![0u8; n];
+                    if n > 0 {
+                        stream.read_exact(&mut buf)?;
+                    }
+                    Ok(buf)
+                }
+                None => Ok(len4.to_vec()),
+            }
+        }
+        b"FAIL" => {
+            let msg = read_local_message(stream)?;
+            crate::bail!("adb: {}", String::from_utf8_lossy(&msg).trim_end());
+        }
+        _ => {
+            let text = std::str::from_utf8(&head)
+                .map_err(|_| crate::anyhow!("adb: bad status {:?}", head))?;
+            let len = usize::from_str_radix(text, 16)
+                .map_err(|_| crate::anyhow!("adb: bad status {:?}", head))?;
+            let mut buf = vec![0u8; len];
+            if len > 0 {
+                stream.read_exact(&mut buf)?;
+            }
+            Ok(buf)
+        }
+    }
+}
+
 /// Read a 4-byte status (`OKAY`/`FAIL`) and, for OKAY, the following payload.
 fn read_status(stream: &mut TcpStream) -> Result<(bool, Vec<u8>)> {
     let mut s = [0u8; 4];

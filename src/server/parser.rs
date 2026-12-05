@@ -51,6 +51,10 @@ pub enum HostService {
 
 /// Parse a `host:` prefixed service string into a [`HostService`].
 pub fn parse_host(service: &str) -> Option<HostService> {
+    // 官方客户端用 `host-serial:<serial>:<service>`（连字符，不是 `host:serial:`）。
+    if let Some(rest) = service.strip_prefix("host-serial:") {
+        return parse_serial_form(rest);
+    }
     let s = service.strip_prefix("host:")?;
     Some(match s {
         "version" => HostService::Version,
@@ -86,40 +90,38 @@ pub fn parse_host(service: &str) -> Option<HostService> {
             } else if s == "adb-rs" {
                 HostService::Probe
             } else {
-                let rest = s.strip_prefix("serial:")?;
-                // `host-serial:<serial>:<service>`. A TCP serial is itself
-                // `<ip>:<port>` and the service may contain ':' too (e.g.
-                // `shell:echo a:b`), so a blind split is wrong. Strategy:
-                // if the first two ':'-delimited tokens look like `host:port`
-                // (port numeric), treat them as the serial and everything
-                // after the second ':' as the service; otherwise split at the
-                // first ':'.
-                let parsed = (|| {
-                    let mut it = rest.splitn(3, ':');
-                    let first = it.next()?;
-                    let second = it.next()?;
-                    let tail = it.next().unwrap_or("");
-                    if !first.is_empty() && second.parse::<u16>().is_ok() && !tail.is_empty() {
-                        return Some((format!("{first}:{second}"), tail.to_string()));
-                    }
-                    let idx = rest.find(':')?;
-                    let serial = rest[..idx].to_string();
-                    let svc = rest[idx + 1..].to_string();
-                    if serial.is_empty() || svc.is_empty() {
-                        None
-                    } else {
-                        Some((serial, svc))
-                    }
-                })();
-                match parsed {
-                    Some((serial, svc)) => HostService::SerialService {
-                        serial,
-                        service: svc,
-                    },
-                    None => return None,
-                }
+                return parse_serial_form(s.strip_prefix("serial:")?);
             }
         }
+    })
+}
+
+/// 解析 `host-serial:<serial>:<service>` 的串号与服务部分。
+///
+/// TCP 设备的串号本身就是 `<ip>:<port>`，服务里也可能带 ':'（如
+/// `shell:echo a:b`），因此不能盲切：若前两段形如 `host:port`（第二段是
+/// 数字端口），就把它们整体当串号；否则在第一个 ':' 处切分。
+fn parse_serial_form(rest: &str) -> Option<HostService> {
+    let (serial, svc) = {
+        let mut it = rest.splitn(3, ':');
+        let first = it.next()?;
+        let second = it.next()?;
+        let tail = it.next().unwrap_or("");
+        if !first.is_empty() && second.parse::<u16>().is_ok() && !tail.is_empty() {
+            (format!("{first}:{second}"), tail.to_string())
+        } else {
+            let idx = rest.find(':')?;
+            let serial = rest[..idx].to_string();
+            let svc = rest[idx + 1..].to_string();
+            if serial.is_empty() || svc.is_empty() {
+                return None;
+            }
+            (serial, svc)
+        }
+    };
+    Some(HostService::SerialService {
+        serial,
+        service: svc,
     })
 }
 
