@@ -134,7 +134,9 @@ pub fn handle_connection(
                 // `host-serial:<serial>:forward:<spec>` 仍然是 host 服务：
                 // 必须由本 server 建监听，而不是当成设备服务透传。
                 if let Some(spec) = service.strip_prefix("forward:") {
-                    handle_forward(&mut stream, &manager, spec, Some(&serial))?;
+                    if let Err(e) = handle_forward(&mut stream, &manager, spec, Some(&serial)) {
+                        stream.write_all(&encode_fail(&format!("{e:#}")))?;
+                    }
                     break;
                 }
                 let conn = match manager.get(&serial) {
@@ -179,7 +181,9 @@ pub fn handle_connection(
                 break;
             }
             HostService::Forward(spec) => {
-                handle_forward(&mut stream, &manager, &spec, None)?;
+                if let Err(e) = handle_forward(&mut stream, &manager, &spec, None) {
+                    stream.write_all(&encode_fail(&format!("{e:#}")))?;
+                }
             }
             HostService::ListForward => {
                 let mut out = String::new();
@@ -370,6 +374,23 @@ fn handle_forward(
         .context("only tcp local forward is supported")?
         .parse()
         .context("invalid local port")?;
+
+    // 官方 adb 在建立转发时就校验远端端口，端口 0 必须拒绝（不能等连接建立才报错）。
+    if let Some(remote_port) = remote.strip_prefix("tcp:") {
+        match remote_port.parse::<u16>() {
+            Ok(0) => {
+                stream.write_all(&encode_fail("Invalid destination port: '0'"))?;
+                return Ok(());
+            }
+            Err(_) => {
+                stream.write_all(&encode_fail(&format!(
+                    "Invalid destination port: '{remote_port}'"
+                )))?;
+                return Ok(());
+            }
+            Ok(_) => {}
+        }
+    }
 
     // Rebind semantics (before binding, so the old listener is released first):
     //   * existing forward + norebind  -> FAIL
