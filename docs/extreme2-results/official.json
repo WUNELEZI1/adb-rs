@@ -1,0 +1,220 @@
+{
+  "big": {
+    "ok": true,
+    "returncodes": [
+      0,
+      0
+    ],
+    "md5": "81669973c93ec4876257606bf219734e",
+    "pulled_md5": "81669973c93ec4876257606bf219734e",
+    "push_s": 22.96,
+    "pull_s": 4.45
+  },
+  "small": {
+    "ok": true,
+    "returncodes": [
+      0,
+      0
+    ],
+    "files": [
+      5025,
+      5025
+    ],
+    "md5": [
+      "3f12339015f927ad6bfa092d03056008",
+      "3f12339015f927ad6bfa092d03056008"
+    ],
+    "push_s": 181.04,
+    "pull_s": 77.25
+  },
+  "weird": {
+    "ok": true,
+    "returncodes": [
+      0,
+      0
+    ],
+    "files": [
+      15,
+      15
+    ],
+    "md5": [
+      "7b8a0c0c95c86ea5a21be6951420e95e",
+      "7b8a0c0c95c86ea5a21be6951420e95e"
+    ],
+    "push_out": "/tmp/extreme2/official/weird/: 15 files pushed, 0 skipped. 0.0 MB/s (680 bytes in 0.490s)",
+    "pull_out": "/data/local/tmp/e2/weird/: 15 files pulled, 0 skipped. 0.0 MB/s (680 bytes in 0.516s)",
+    "names": [
+      "space name",
+      "quote'name",
+      "double\"quote",
+      "dollar$name",
+      "back\\slash",
+      "中文名字",
+      "😀emoji",
+      "-leading-dash",
+      "semi;colon",
+      "pipe|name",
+      "glob*name",
+      "question?name",
+      "tab\tname",
+      "new\nline",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+  },
+  "deep": {
+    "ok": true,
+    "returncodes": [
+      0,
+      0
+    ],
+    "content": "deep-ok",
+    "shell_out": "",
+    "pull_out": "/data/local/tmp/e2/deep/lvl00/lvl01/lvl02/lvl03/lvl04/lvl05/lvl06/lvl07/lvl08/lvl09/lvl10/lvl11/lvl12/lvl13/lvl14/lvl15/lvl16/lvl17/lvl18/lvl19/lvl20/lvl21/lvl22/lvl23/lvl24/lvl25/lvl26/lvl27/lvl28/lv"
+  },
+  "concurrent": {
+    "ok": true,
+    "shell": 50,
+    "push": 20,
+    "pull": 20,
+    "pull_fail": []
+  },
+  "fuzz": {
+    "cases": [
+      {
+        "args": [
+          "forward",
+          "tcp:abc",
+          "tcp:1"
+        ],
+        "rc": 1,
+        "out": "adb: error: Invalid source port: 'abc'"
+      },
+      {
+        "args": [
+          "forward",
+          "tcp:99999",
+          "tcp:1"
+        ],
+        "rc": 1,
+        "out": "adb: error: cannot bind listener: bad port number '99999'"
+      },
+      {
+        "args": [
+          "forward",
+          "tcp:0",
+          "tcp:0"
+        ],
+        "rc": 1,
+        "out": "adb: error: Invalid destination port: '0'"
+      },
+      {
+        "args": [
+          "forward",
+          "tcp:1",
+          "localabstract:"
+        ],
+        "rc": 0,
+        "out": "1"
+      },
+      {
+        "args": [
+          "forward",
+          "--no-rebind",
+          "tcp:1",
+          "tcp:1"
+        ],
+        "rc": 1,
+        "out": "adb: error: cannot rebind existing socket"
+      },
+      {
+        "args": [
+          "reverse",
+          "tcp:abc",
+          "tcp:1"
+        ],
+        "rc": 1,
+        "out": "adb: error: Invalid source port: 'abc'"
+      },
+      {
+        "args": [
+          "reverse",
+          "tcp:1",
+          "localabstract:"
+        ],
+        "rc": 1,
+        "out": "adb: error: cannot bind listener: Permission denied"
+      },
+      {
+        "args": [
+          "install",
+          "/dev/null"
+        ],
+        "rc": 1,
+        "out": "Performing Streamed Install\nadb: filename doesn't end .apk or .apex: /dev/null"
+      },
+      {
+        "args": [
+          "push",
+          "/does/not/exist",
+          "/data/local/tmp/e2"
+        ],
+        "rc": 1,
+        "out": "adb: error: cannot stat '/does/not/exist': No such file or directory"
+      },
+      {
+        "args": [
+          "pull",
+          "/does/not/exist",
+          "/tmp/extreme2/official"
+        ],
+        "rc": 1,
+        "out": "adb: error: failed to stat remote object '/does/not/exist': No such file or directory"
+      },
+      {
+        "args": [
+          "emu",
+          "illegal_cmd"
+        ],
+        "rc": 0,
+        "out": "KO: unknown command, try 'help'"
+      },
+      {
+        "args": [
+          "uninstall",
+          "com.example.doesnotexist"
+        ],
+        "rc": 1,
+        "out": "Failure [DELETE_FAILED_INTERNAL_ERROR]"
+      },
+      {
+        "args": [
+          "shell",
+          "echo <50000 A>"
+        ],
+        "rc": 0,
+        "out": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    ]
+  },
+  "stream": {
+    "ok": true,
+    "returncodes": [
+      0,
+      0,
+      0
+    ],
+    "shell_md5": "f1c9645dbc14efddc7d8a322685f26eb",
+    "execout_md5": "96995b58d4cbf6aaa9041b4f00c7f6ae"
+  },
+  "symlink": {
+    "returncodes": [
+      0,
+      0,
+      1,
+      0
+    ],
+    "pull_out": "adb: warning: skipping special file '/data/local/tmp/e2/links/link.bin' (mode = 0o0)\n/data/local/tmp/e2/links/: 0 files pulled, 1 skipped.",
+    "readonly_out": "adb: error: failed to copy '/tmp/extreme2/official/big.bin' to '/system/denied.bin': remote couldn't create file: Read-only file system\n/tmp/extreme2/official/big.bin: 1 file pushed, 0 skipped. 29.5 M",
+    "empty_out": "/tmp/extreme2/official/emptydir/: 0 files pushed, 0 skipped."
+  }
+}

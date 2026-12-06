@@ -1,0 +1,220 @@
+{
+  "big": {
+    "ok": true,
+    "returncodes": [
+      0,
+      0
+    ],
+    "md5": "f47d6a36b5ff2cfc7cdbb1b7c763478f",
+    "pulled_md5": "f47d6a36b5ff2cfc7cdbb1b7c763478f",
+    "push_s": 3.69,
+    "pull_s": 1.92
+  },
+  "small": {
+    "ok": true,
+    "returncodes": [
+      0,
+      0
+    ],
+    "files": [
+      5025,
+      5025
+    ],
+    "md5": [
+      "3f12339015f927ad6bfa092d03056008",
+      "3f12339015f927ad6bfa092d03056008"
+    ],
+    "push_s": 62.86,
+    "pull_s": 55.2
+  },
+  "weird": {
+    "ok": false,
+    "returncodes": [
+      1,
+      0
+    ],
+    "files": [
+      15,
+      2
+    ],
+    "md5": [
+      "7b8a0c0c95c86ea5a21be6951420e95e",
+      "202b72820d7bd6c282f1f2515fa82c0a"
+    ],
+    "push_out": "Error: Path not found. (os error 3)",
+    "pull_out": "pull 1 path(s) -> /tmp/extreme2/rs/weird_out complete (91 bytes)",
+    "names": [
+      "space name",
+      "quote'name",
+      "double\"quote",
+      "dollar$name",
+      "back\\slash",
+      "中文名字",
+      "😀emoji",
+      "-leading-dash",
+      "semi;colon",
+      "pipe|name",
+      "glob*name",
+      "question?name",
+      "tab\tname",
+      "new\nline",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+  },
+  "deep": {
+    "ok": true,
+    "returncodes": [
+      0,
+      0
+    ],
+    "content": "deep-ok",
+    "shell_out": "",
+    "pull_out": "pull 1 path(s) -> /tmp/extreme2/rs/leaf.txt complete (8 bytes)"
+  },
+  "concurrent": {
+    "ok": true,
+    "shell": 50,
+    "push": 20,
+    "pull": 20,
+    "pull_fail": []
+  },
+  "fuzz": {
+    "cases": [
+      {
+        "args": [
+          "forward",
+          "tcp:abc",
+          "tcp:1"
+        ],
+        "rc": 1,
+        "out": "Error: adb: invalid local port: invalid digit found in string"
+      },
+      {
+        "args": [
+          "forward",
+          "tcp:99999",
+          "tcp:1"
+        ],
+        "rc": 1,
+        "out": "Error: adb: invalid local port: number too large to fit in target type"
+      },
+      {
+        "args": [
+          "forward",
+          "tcp:0",
+          "tcp:0"
+        ],
+        "rc": 1,
+        "out": "Error: adb: Invalid destination port: '0'"
+      },
+      {
+        "args": [
+          "forward",
+          "tcp:1",
+          "localabstract:"
+        ],
+        "rc": 0,
+        "out": "1"
+      },
+      {
+        "args": [
+          "forward",
+          "--no-rebind",
+          "tcp:1",
+          "tcp:1"
+        ],
+        "rc": 1,
+        "out": "Error: adb: cannot rebind: tcp:1 is already forwarded"
+      },
+      {
+        "args": [
+          "reverse",
+          "tcp:abc",
+          "tcp:1"
+        ],
+        "rc": 1,
+        "out": "Error: adb: cannot bind listener: listening on specified hostname currently unsupported"
+      },
+      {
+        "args": [
+          "reverse",
+          "tcp:1",
+          "localabstract:"
+        ],
+        "rc": 1,
+        "out": "Error: adb: cannot bind listener: Permission denied"
+      },
+      {
+        "args": [
+          "install",
+          "/dev/null"
+        ],
+        "rc": 1,
+        "out": "Error: filename doesn't end .apk or .apex: /dev/null"
+      },
+      {
+        "args": [
+          "push",
+          "/does/not/exist",
+          "/data/local/tmp/e2"
+        ],
+        "rc": 1,
+        "out": "Error: stat local path /does/not/exist: Path not found. (os error 3)"
+      },
+      {
+        "args": [
+          "pull",
+          "/does/not/exist",
+          "/tmp/extreme2/rs"
+        ],
+        "rc": 1,
+        "out": "Error: sync STA2 failed: /does/not/exist: errno 2"
+      },
+      {
+        "args": [
+          "emu",
+          "illegal_cmd"
+        ],
+        "rc": 0,
+        "out": "KO: unknown command, try 'help'"
+      },
+      {
+        "args": [
+          "uninstall",
+          "com.example.doesnotexist"
+        ],
+        "rc": 1,
+        "out": "Failure [DELETE_FAILED_INTERNAL_ERROR]\nError: uninstall failed: Failure [DELETE_FAILED_INTERNAL_ERROR]"
+      },
+      {
+        "args": [
+          "shell",
+          "echo <50000 A>"
+        ],
+        "rc": 1,
+        "out": ""
+      }
+    ]
+  },
+  "stream": {
+    "ok": true,
+    "returncodes": [
+      0,
+      0,
+      0
+    ],
+    "shell_md5": "f1c9645dbc14efddc7d8a322685f26eb",
+    "execout_md5": "96995b58d4cbf6aaa9041b4f00c7f6ae"
+  },
+  "symlink": {
+    "returncodes": [
+      0,
+      0,
+      1,
+      0
+    ],
+    "pull_out": "pull 1 path(s) -> /tmp/extreme2/rs/links_out complete (0 bytes)",
+    "readonly_out": "Error: adb push failed: couldn't create file: Read-only file system",
+    "empty_out": "push 1 file(s) -> /data/local/tmp/e2/links/empty2 complete (0 bytes)"
+  }
+}
