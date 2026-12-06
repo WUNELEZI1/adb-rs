@@ -133,3 +133,7 @@ ls / screencap / forward / reverse / logcat …）输出与哈希完全一致，
 - `ls -l` 的 `total` 行按字节折算，官方取 `st_blocks`，数值不同（SYNC v1 无块数字段）。
 - USB 实际收发仍需 Windows 真机；Wine 只能验证到枚举路径与 TCP 设备的完整流程
   （TCP 与 USB 共用同一套 transport / 协议层）。
+
+## License
+
+MIT License. 见 `LICENSE`。

@@ -3,7 +3,7 @@ name = "adb-rs"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-Rust ADB client and server implementation (no adb.exe dependency)"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 default-run = "adb-rs"
 
 [[bin]]
