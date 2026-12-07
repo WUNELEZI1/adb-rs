@@ -46,47 +46,34 @@ pub fn host_tag() -> String {
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------
-// CRC32
+// ADB data checksum ("data_crc32" in the wire header)
 // ---------------------------------------------------------------------------
-// ADB verifies the `data_crc32` field of every inbound transport packet via
-// `check_data()` and silently drops any packet whose CRC does not match. The
-// reference value is the standard IEEE 802.3 CRC-32 (polynomial 0xEDB88320,
-// init 0xffffffff, reflected, final XOR 0xffffffff), computed over the *data*
-// payload only — equivalent to adb's `crc32(0, data, len)`. Computing it
-// correctly is mandatory: a zero CRC (which several naive implementations
-// default to) makes `adbd` discard the packet and never reply, presenting as a
-// silent "connection established but no output" failure.
+// AOSP's `check_data()` validates this field on every packet for protocol
+// versions *older* than `A_VERSION_SKIP_CHECKSUM`. Despite the historical
+// field name `data_crc32`, the value is NOT a CRC-32: AOSP's `adb_crc32()` is
+// simply the wrapping sum of all payload bytes:
+//
+//     uint32_t adb_crc32(const void* data, size_t len) {
+//         uint32_t sum = 0;
+//         const uint8_t* p = data;
+//         while (len--) sum += *p++;
+//         return sum;
+//     }
+//
+// This was the single root cause of "adb-rs cannot connect to Android 5.0/8.1
+// emulators": we sent a real IEEE CRC-32, so legacy adbd (which still checks)
+// dropped every frame during the handshake. Android 11/16 declare
+// `A_VERSION_SKIP_CHECKSUM` and ignore the field entirely, which masked the
+// bug during earlier testing. Verified against official adb: for the exact
+// official CNXN banner, sum(bytes) == 0x701d, matching adb's wire value.
 
-/// Build the reflected CRC-32 lookup table at compile time.
-const fn build_crc_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut i = 0usize;
-    while i < 256 {
-        let mut crc = i as u32;
-        let mut j = 0;
-        while j < 8 {
-            if crc & 1 != 0 {
-                crc = (crc >> 1) ^ 0xEDB8_8320;
-            } else {
-                crc >>= 1;
-            }
-            j += 1;
-        }
-        table[i] = crc;
-        i += 1;
-    }
-    table
-}
-
-static CRC_TABLE: [u32; 256] = build_crc_table();
-
-/// Standard CRC-32 (IEEE 802.3) over `data`. Matches ADB's data checksum.
-pub fn adb_crc32(data: &[u8]) -> u32 {
-    let mut c = 0xffff_ffffu32;
-    for &b in data {
-        c = CRC_TABLE[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
-    }
-    c ^ 0xffff_ffff
+/// AOSP's ADB data checksum: the wrapping sum of `data`'s bytes.
+///
+/// The wire header still calls this `data_crc32` for historical reasons. It is
+/// a plain byte sum — see the module comment above. Peers at
+/// `A_VERSION_SKIP_CHECKSUM` or newer ignore it; legacy peers validate it.
+pub fn adb_checksum(data: &[u8]) -> u32 {
+    data.iter().fold(0u32, |sum, &b| sum.wrapping_add(b as u32))
 }
 
 #[cfg(test)]
@@ -95,27 +82,25 @@ mod tests {
     use crate::transport::{A_CNXN, ADB_MAX_DATA_USB, ADB_VERSION, AdbMessage};
 
     #[test]
-    fn crc32_matches_standard_ieee() {
-        // Canonical CRC-32 check value for the ASCII string "123456789".
-        assert_eq!(adb_crc32(b"123456789"), 0xCBF4_3926);
-        // Empty input yields the standard initial/final XOR result.
-        assert_eq!(adb_crc32(b""), 0x0000_0000);
-        // Known vector: CRC32("abc") = 0x352441C2.
-        assert_eq!(adb_crc32(b"abc"), 0x3524_41C2);
+    fn checksum_is_byte_sum() {
+        assert_eq!(adb_checksum(b""), 0);
+        assert_eq!(adb_checksum(b"abc"), b'a' as u32 + b'b' as u32 + b'c' as u32);
+        // 256 * 0xff exercises wrapping without overflowing the summation type.
+        assert_eq!(adb_checksum(&[0xff; 256]), 0xff * 256);
     }
 
     #[test]
-    fn cnxn_encode_sets_correct_data_crc() {
-        // The CNXN frame must carry a real CRC32 of its banner payload, not 0.
-        // Before this fix the field was hardcoded to 0, which makes `adbd`
-        // silently drop the packet (check_data) and never reply — the original
-        // "connected but no output" bug.
+    fn cnxn_encode_sets_aosp_data_checksum() {
+        // AOSP's data_check is a byte sum, NOT IEEE CRC-32. This is the exact
+        // value official adb writes for its CNXN banner (captured on-wire as
+        // 0x701d). Regression guard for the legacy-device handshake bug.
         let banner = b"host::\0";
         let msg = AdbMessage::new(A_CNXN, ADB_VERSION, ADB_MAX_DATA_USB, banner.to_vec());
         let wire = msg.encode();
-        // data_crc32 lives at bytes [16..20].
-        let crc = u32::from_le_bytes(wire[16..20].try_into().unwrap());
-        assert_eq!(crc, adb_crc32(banner));
-        assert_ne!(crc, 0);
+        let check = u32::from_le_bytes(wire[16..20].try_into().unwrap());
+        assert_eq!(check, adb_checksum(banner));
+
+        let official_banner = b"host::features=shell_v2,cmd,stat_v2,ls_v2,fixed_push_mkdir,apex,abb,fixed_push_symlink_timestamp,abb_exec,remount_shell,track_app,sendrecv_v2,sendrecv_v2_brotli,sendrecv_v2_lz4,sendrecv_v2_zstd,sendrecv_v2_dry_run_send,devicetracker_proto_format,devraw,app_info,server_status,track_mdns";
+        assert_eq!(adb_checksum(official_banner), 0x701d);
     }
 }
