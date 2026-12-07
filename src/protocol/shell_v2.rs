@@ -88,6 +88,32 @@ pub fn decode_frame(buf: &[u8]) -> Option<(Frame, usize)> {
     ))
 }
 
+/// Read a stream of Shell v2 frames from `rd`, invoking `on_frame` for each
+/// complete frame until the stream closes or errors.
+///
+/// This centralises the "accumulate bytes → drain complete frames" loop shared
+/// by interactive `shell` and the capture helpers, so framing bugs are fixed
+/// in one place. That is the only AOSP-sanctioned way to demux the v2 stream.
+pub fn read_frames<R: std::io::Read>(
+    rd: &mut R,
+    mut on_frame: impl FnMut(Frame),
+) -> std::io::Result<()> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = match rd.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        while let Some((frame, used)) = decode_frame(&buf) {
+            buf.drain(..used);
+            on_frame(frame);
+        }
+    }
+    Ok(())
+}
+
 /// Build `shell,v2[,pty][,TERM=...][,cols=...][,rows=...]:<command>`.
 /// Options belong before the colon; putting them after the command changes the
 /// command executed by the remote shell instead of configuring the service.
@@ -164,6 +190,39 @@ mod tests {
         let (f3, c3) = decode_frame(&buf[c1 + c2..]).unwrap();
         assert_eq!(f3.id, ShellV2Id::Exit);
         assert_eq!(c1 + c2 + c3, buf.len());
+    }
+
+    #[test]
+    fn read_frames_handles_split_and_batched_frames() {
+        // Frames split across reads and batched in one read must demux identically.
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&encode_message(ShellV2Id::Stdout, b"hel"));
+        wire.extend_from_slice(&encode_message(ShellV2Id::Exit, &[7]));
+        let expected = vec![
+            (ShellV2Id::Stdout, b"hel".to_vec()),
+            (ShellV2Id::Exit, vec![7]),
+        ];
+
+        // Batched: whole stream delivered in one read.
+        let mut got = Vec::new();
+        read_frames(&mut wire.as_slice(), |f| got.push((f.id, f.payload))).unwrap();
+        assert_eq!(got, expected);
+
+        // Split: one byte per read forces partial-frame accumulation.
+        struct OneByte<'a>(&'a [u8]);
+        impl std::io::Read for OneByte<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0.is_empty() || buf.is_empty() {
+                    return Ok(0);
+                }
+                buf[0] = self.0[0];
+                self.0 = &self.0[1..];
+                Ok(1)
+            }
+        }
+        let mut got = Vec::new();
+        read_frames(&mut OneByte(&wire), |f| got.push((f.id, f.payload))).unwrap();
+        assert_eq!(got, expected);
     }
 
     #[test]

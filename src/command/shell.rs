@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
 use crate::error::Result;
-use crate::protocol::shell_v2::{ShellV2Id, decode_frame, encode_message, shell_v2_service};
+use crate::protocol::shell_v2::{ShellV2Id, encode_message, read_frames, shell_v2_service};
 use std::io::{Read, Write};
 
 #[derive(Debug, Default, Clone)]
@@ -120,39 +120,35 @@ fn run_v2(client: &mut AdbClient, serial: &str, command: &str, opts: &ShellOpts)
     let exit_code = Arc::new(std::sync::Mutex::new(None));
     let exit_code_r = exit_code.clone();
     let reader = std::thread::spawn(move || {
-        let mut buf: Vec<u8> = Vec::new();
         let mut stdout = std::io::stdout();
         let mut stderr = std::io::stderr();
-        loop {
-            let mut chunk = [0u8; 8192];
-            let n = match cr.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
-            buf.extend_from_slice(&chunk[..n]);
-            while let Some((frame, consumed)) = decode_frame(&buf) {
-                buf.drain(..consumed);
-                match frame.id {
-                    ShellV2Id::Stdout => {
-                        if stdout.write_all(&frame.payload).is_err() {
-                            return;
-                        }
-                        let _ = stdout.flush();
-                    }
-                    ShellV2Id::Stderr => {
-                        if stderr.write_all(&frame.payload).is_err() {
-                            return;
-                        }
-                        let _ = stderr.flush();
-                    }
-                    ShellV2Id::Exit => {
-                        let code = frame.payload.first().copied().unwrap_or(255);
-                        *exit_code_r.lock().unwrap() = Some(i32::from(code));
-                    }
-                    _ => {}
-                }
+        let mut broken = false;
+        let _ = read_frames(&mut cr, |frame| {
+            if broken {
+                return;
             }
-        }
+            match frame.id {
+                ShellV2Id::Stdout => {
+                    if stdout.write_all(&frame.payload).is_err() {
+                        broken = true;
+                        return;
+                    }
+                    let _ = stdout.flush();
+                }
+                ShellV2Id::Stderr => {
+                    if stderr.write_all(&frame.payload).is_err() {
+                        broken = true;
+                        return;
+                    }
+                    let _ = stderr.flush();
+                }
+                ShellV2Id::Exit => {
+                    let code = frame.payload.first().copied().unwrap_or(255);
+                    *exit_code_r.lock().unwrap() = Some(i32::from(code));
+                }
+                _ => {}
+            }
+        });
     });
 
     if opts.no_stdin {
