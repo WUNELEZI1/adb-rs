@@ -84,7 +84,10 @@ mod tests {
     #[test]
     fn checksum_is_byte_sum() {
         assert_eq!(adb_checksum(b""), 0);
-        assert_eq!(adb_checksum(b"abc"), b'a' as u32 + b'b' as u32 + b'c' as u32);
+        assert_eq!(
+            adb_checksum(b"abc"),
+            b'a' as u32 + b'b' as u32 + b'c' as u32
+        );
         // 256 * 0xff exercises wrapping without overflowing the summation type.
         assert_eq!(adb_checksum(&[0xff; 256]), 0xff * 256);
     }
