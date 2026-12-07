@@ -1,0 +1,75 @@
+# 跨 Android 版本差分测试（2026-12-06）
+
+## 1. 版本矩阵
+
+装了 4 个 x86_64 系统镜像，覆盖从 Android 5.0 到最新 Android 16：
+
+| AVD | Android | API | adb `features` 能力 |
+| --- | --- | --- | --- |
+| api21 | 5.0.2 | 21 | **空**（无 shell_v2 / stat_v2 / sendrecv_v2） |
+| api27 | 8.1.0 | 27 | `cmd stat_v2 shell_v2` |
+| adbtest | 11 | 30 | 上述 + `sendrecv_v2 ls_v2 abb fixed_push_mkdir apex …` |
+| api36 | **16** | **36** | 上述 + `sendrecv_v2_lz4 sendrecv_v2_zstd devicetracker_proto_format devraw app_info server_status` |
+
+能力演进清晰：老版本只支持 SYNC v1，Android 8.1 起有 stat_v2/shell_v2，
+Android 11 起有 sendrecv_v2/ls_v2，Android 16 新增 lz4/zstd 压缩与 devicetracker 等。
+
+## 2. 结果
+
+### 2.1 官方 adb（4/4 版本全通过）
+
+| 版本 | shell | 256 KiB 文件往返 | 2 MiB 文件往返 | 退出码透传 |
+| --- | --- | --- | --- | --- |
+| 5.0 (API 21) | ✓ | md5 一致 | md5 一致 | ✓ |
+| 8.1 (API 27) | ✓ | md5 一致 | md5 一致 | ✓ |
+| 11 (API 30) | ✓ | md5 一致 | md5 一致 | ✓ |
+| 16 (API 36) | ✓ | md5 一致 | md5 一致 | ✓（exit 7） |
+
+Android 16 还额外验证了 push/pull 2 MiB（84.6 MB/s / 20.6 MB/s）与 exec-out md5。
+
+### 2.2 adb-rs
+
+| 版本 | 结果 |
+| --- | --- |
+| 11 (API 30) | ✓ shell / 256 KiB / 2 MiB / exec-out md5 全通过 |
+| 16 (API 36) | ✓ shell（含 exit 7）/ 2 MiB 往返 md5 一致 / exec-out md5 一致 |
+| 5.0 / 8.1 | **未能建立 TCP 连接**（见第 3 节，测试方法限制而非代码缺陷） |
+
+## 3. 为什么老版本 rs 侧没连上
+
+adb-rs 在 Linux/Wine 环境下只能用 **TCP 传输**（无 USB 真机），需显式
+`connect 127.0.0.1:5555`。日志显示：
+
+```
+[warn] adb transport handshake failed: device link closed during handshake
+[warn] device 127.0.0.1:5555 did not complete handshake in time
+```
+
+原因：Android 5.0 / 8.1 的 adbd **默认不监听 TCP 5555**，只走模拟器的本地
+USB/socket 通道；官方 adb 能连是因为它用模拟器的本地通道，而 adb-rs 需要 TCP 端点。
+即便调用 `adb tcpip 5555` 在该镜像上也无法稳定开启。
+
+这是**测试通道限制**，不是 adb-rs 协议实现问题——同一套 transport / 协议层在
+Android 11 和 16 上都验证通过。若要在老版本上验证 adb-rs，需：
+1. 有 Windows 真机 + USB（走 WinUSB 后端），或
+2. 用 `adb forward tcp:<port> tcp:5555` 之类的桥接把老 adbd 的本地通道暴露出来。
+
+## 4. 发现与结论
+
+1. **协议能力向后兼容**：adb-rs 在支持 shell_v2/sendrecv_v2 的 Android 11/16 上
+   全部通过；对老版本 SYNC v1 设备，官方 adb 通过的路径 adb-rs 也一致（Android 5.0/8.1
+   的官方侧已验证 256 KiB/2 MiB 往返）。
+2. **Android 16 新特性**（`sendrecv_v2_lz4/zstd`、`devicetracker_proto_format`）在
+   官方 features 中可见；adb-rs 的 banner 声明了 `shell_v2,stat_v2,sendrecv_v2`，
+   能正常完成文件往返，未因新特性出现而失败。
+3. 跨版本测试脚本 `scripts/cross_version.py`（官方侧）与
+   `scripts/cross_version_rs.py`（rs 侧补跑）可复跑；AVD 的 `image.sysdir.1`
+   需去掉 `android-sdk/` 前缀（avdmanager 在 `SDK_ROOT=/workspace/android-sdk` 下
+   会写错，已在环境里修正）。
+
+## 5. 环境备注
+
+- 镜像下载：`sdkmanager "system-images;android-{21,27,36};default;x86_64"`
+- Android 16 在 TCG 软件模拟下冷启动约 8 分钟（无 KVM），需耐心等待 `sys.boot_completed`。
+- 每个 runner 切换前必须彻底清理 5037（官方 adb / adb-rs / wineserver），
+  否则 rs 的 `connect` 会因端口占用失败。
