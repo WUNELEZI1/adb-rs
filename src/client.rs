@@ -173,9 +173,7 @@ impl AdbClient {
     /// 老的 adbd（Android < 8，协议版本 `A_VERSION_MIN`）不声明任何 feature，
     /// 此时必须回退到 v1 服务（`shell:` 等），否则设备会以 CLSE 拒绝 v2 服务。
     pub fn device_has_feature(&mut self, serial: &str, feature: &str) -> bool {
-        self.device_features(serial)
-            .iter()
-            .any(|f| f == feature)
+        self.device_features(serial).iter().any(|f| f == feature)
     }
 
     /// Select a device transport. After this, the socket expects exactly one
