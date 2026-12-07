@@ -17,13 +17,14 @@ use std::sync::{Arc, Mutex};
 
 use crate::auth::AuthKey;
 
-/// 最早的 ADB 协议版本：`data_crc32` 被计算并由接收端校验。
+/// 最早的 ADB 协议版本：`data_check` 被计算（字节和）并由接收端校验。
 pub const A_VERSION_MIN: u32 = 0x0100_0000;
-/// 自该版本起 `data_crc32` 不再计算，也不再校验（AOSP `A_VERSION_SKIP_CHECKSUM`）。
+/// 自该版本起 `data_check` 不再计算，也不再校验（AOSP `A_VERSION_SKIP_CHECKSUM`）。
 ///
 /// Android 11（API 30）的 adbd 声明此版本：它发出的 CNXN/AUTH/OPEN 帧里
-/// `data_crc32` 是任意值（实测既不是长度也不是 CRC），官方 adb 同样写入非 CRC
-/// 值并完全忽略该字段。若按老协议校验，会把每一条正常帧判成损坏。
+/// `data_check` 是任意值，官方 adb 同样写入任意值并完全忽略该字段。
+/// 若按老协议校验，会把每一条正常帧判成损坏。老版本（API 21/27）仍是
+/// `A_VERSION_MIN`，用字节和校验，必须写入正确的 [`crate::utils::adb_checksum`]。
 pub const A_VERSION_SKIP_CHECKSUM: u32 = 0x0100_0001;
 /// 我们对外声明的协议版本（与 AOSP 当前 adb 一致）。
 pub const ADB_VERSION: u32 = A_VERSION_SKIP_CHECKSUM;
@@ -78,7 +79,7 @@ impl AdbMessage {
         v.extend_from_slice(&self.arg0.to_le_bytes());
         v.extend_from_slice(&self.arg1.to_le_bytes());
         v.extend_from_slice(&(self.data.len() as u32).to_le_bytes());
-        v.extend_from_slice(&crate::utils::adb_crc32(&self.data).to_le_bytes());
+        v.extend_from_slice(&crate::utils::adb_checksum(&self.data).to_le_bytes());
         v.extend_from_slice(&magic.to_le_bytes());
         v.extend_from_slice(&self.data);
         v
@@ -119,7 +120,7 @@ pub enum DecodeOutcome {
 /// closing of the remote connection"):
 ///   * `magic` must equal `command ^ 0xffffffff` (otherwise we are not aligned
 ///     on a real frame boundary), and
-///   * `data_crc32` must equal the CRC32 of the payload.
+///   * `data_check` must equal the AOSP checksum (byte sum) of the payload.
 pub fn decode_message(buf: &[u8]) -> DecodeOutcome {
     decode_message_ex(buf, true)
 }
@@ -128,7 +129,7 @@ pub fn decode_message(buf: &[u8]) -> DecodeOutcome {
 ///
 /// `verify_crc` 应为「对端版本 < [`A_VERSION_SKIP_CHECKSUM`]」：
 /// 新版本协议里该字段没有意义，校验会误杀正常帧。
-pub fn decode_message_ex(buf: &[u8], verify_crc: bool) -> DecodeOutcome {
+pub fn decode_message_ex(buf: &[u8], verify_checksum: bool) -> DecodeOutcome {
     if buf.len() < 24 {
         return DecodeOutcome::Incomplete;
     }
@@ -155,7 +156,7 @@ pub fn decode_message_ex(buf: &[u8], verify_crc: bool) -> DecodeOutcome {
         return DecodeOutcome::Incomplete;
     }
     let data = buf[24..total].to_vec();
-    if verify_crc && crc_stored != crate::utils::adb_crc32(&data) {
+    if verify_checksum && crc_stored != crate::utils::adb_checksum(&data) {
         return DecodeOutcome::Invalid;
     }
     DecodeOutcome::Ok(

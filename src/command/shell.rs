@@ -34,10 +34,14 @@ pub fn run(
     opts: ShellOpts,
 ) -> Result<()> {
     let serial = resolve_serial(client, serial)?;
-    if opts.no_exit_code {
-        run_v1(client, &serial, &command.join(" "), &opts)
-    } else {
+    // AOSP 只在设备于 CNXN banner 里声明 `shell_v2` 时才用 v2 服务，
+    // 否则退回 `shell:`（老设备如 Android 5.0 会把 `shell,v2:` 直接 CLSE）。
+    // `-x` 显式强制 v1。必须在 transport() 之前查询特性（见 client.rs）。
+    let use_v2 = !opts.no_exit_code && client.device_has_feature(&serial, "shell_v2");
+    if use_v2 {
         run_v2(client, &serial, &command.join(" "), &opts)
+    } else {
+        run_v1(client, &serial, &command.join(" "), &opts)
     }
 }
 

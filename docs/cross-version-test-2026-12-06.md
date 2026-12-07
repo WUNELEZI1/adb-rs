@@ -74,6 +74,18 @@ Android 11 和 16 上都验证通过。2026-12-07 尝试了 `adb tcpip 5555` 桥
    需去掉 `android-sdk/` 前缀（avdmanager 在 `SDK_ROOT=/workspace/android-sdk` 下
    会写错，已在环境里修正）。
 
+## 6. 后续更正（2026-12-07）
+
+第 3 节"模拟器 adbd 单通道限制、非代码缺陷"的结论**已被推翻**。2026-12-07
+通过抓取官方 adb 的 wire 字节 + 单字段变异，定位到两个真实缺陷并修复：
+
+1. AOSP 的 `data_check` 是**字节和**而非 CRC-32，老设备（API 21/27）会校验，
+   原实现写 CRC-32 导致握手被丢弃。
+2. `shell` 无条件用 v2 服务，未按设备 feature 回退，API 21 直接 CLSE。
+
+修复后 API 21/27 的 connect/shell/exec-out/push/pull 全部通过。详见
+[`legacy-device-fix-2026-12-07.md`](legacy-device-fix-2026-12-07.md)。
+
 ## 5. 环境备注
 
 - 镜像下载：`sdkmanager "system-images;android-{21,27,36};default;x86_64"`
