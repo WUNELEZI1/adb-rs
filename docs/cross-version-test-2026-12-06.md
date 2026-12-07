@@ -47,12 +47,19 @@ adb-rs 在 Linux/Wine 环境下只能用 **TCP 传输**（无 USB 真机），�
 
 原因：Android 5.0 / 8.1 的 adbd **默认不监听 TCP 5555**，只走模拟器的本地
 USB/socket 通道；官方 adb 能连是因为它用模拟器的本地通道，而 adb-rs 需要 TCP 端点。
-即便调用 `adb tcpip 5555` 在该镜像上也无法稳定开启。
+
+2026-12-07 复测补充（Android 8.1 / API 27）：干净启动后 `adb tcpip 5555` **成功**
+让模拟器在 host 5555 监听；但 adb-rs 连接时日志为
+`connected TCP device` → `Connection reset by peer`，且**官方 `adb connect 127.0.0.1:5555`
+同样连不上、`adb devices` 变空**。即该模拟器的 adbd 无法同时服务本地通道与 TCP 通道，
+第二个通道一连入就把第一个 reset。这是模拟器 adbd 的单通道限制，
+不是 adb-rs 协议缺陷（Android 11/16 上同一 TCP 路径完整功能正常）。
 
 这是**测试通道限制**，不是 adb-rs 协议实现问题——同一套 transport / 协议层在
-Android 11 和 16 上都验证通过。若要在老版本上验证 adb-rs，需：
-1. 有 Windows 真机 + USB（走 WinUSB 后端），或
-2. 用 `adb forward tcp:<port> tcp:5555` 之类的桥接把老 adbd 的本地通道暴露出来。
+Android 11 和 16 上都验证通过。2026-12-07 尝试了 `adb tcpip 5555` 桥接（见第 3 节），
+确认模拟器 adbd 的单通道限制使桥接同样不可行。若要在老版本上验证 adb-rs，只剩：
+1. Windows 真机 + USB（走 WinUSB 后端），或
+2. 非模拟器的真机开 WiFi 无线调试（adbd 可同时服务多通道）。
 
 ## 4. 发现与结论
 
