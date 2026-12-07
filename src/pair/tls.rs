@@ -263,17 +263,24 @@ impl TlsClient {
         Ok(())
     }
 
-    /// RFC 5705 通道绑定导出（AOSP 用 64 字节拼进 SPAKE2 密码）。
+    /// RFC 5705 / TLS 1.3 通道绑定导出（AOSP 用 64 字节拼进 SPAKE2 密码）。
     pub fn export_keying_material(&self, len: usize) -> Vec<u8> {
-        // RFC 8446 §7.5 / BoringSSL `tls13_export_keying_material` 是**两层**：
-        //   1) derived = HKDF-Expand-Label(exporter_master, label, Hash(""), 32)
-        //   2) out     = HKDF-Expand-Label(derived, "exporter", Hash(context), len)
-        // label 与 context 都为空（`SSL_export_keying_material(..., nullptr, 0,
-        // nullptr, 0, 0)`），所以两次 context 都是 Hash("")。
-        // 少做第一层会得到一个完全不同的密钥（配对时表现为 SPAKE2 密钥不一致）。
-        let ctx_hash = Sha256::digest([]);
-        let derived = expand_label(&self.exporter_master, "", &ctx_hash, 32);
-        expand_label(&derived, "exporter", &ctx_hash, len)
+        // BoringSSL `tls13_export_keying_material`（ssl/tls13_enc.cc）是**两层**：
+        //   1) derived = hkdf_expand_label(exporter_secret, app_label,
+        //                                  Hash("") /* export_context */, 32)
+        //   2) out     = hkdf_expand_label(derived, "exporter",
+        //                                  Hash(context), len)
+        //
+        // 关键点：AOSP 的 `TlsConnectionImpl::ExportKeyingMaterial` 调用
+        //   SSL_export_keying_material(ssl, out, len, "adb-label",
+        //                              sizeof("adb-label"), nullptr, 0, false)
+        // 这里 `sizeof("adb-label") == 10`，**包含结尾 NUL**；BoringSSL 用
+        // std::string_view(label, label_len) 原样传进去，所以第一层的 label
+        // 实际是 "adb-label\0"（10 字节），不是空串也不是 9 字节。
+        // 之前用空 label 派生出的 exporter 完全不同，正是配对时双方 SPAKE2
+        // key_material 不一致、设备端 `Failed to decrypt` 的根因。
+        // use_context=false 时 BoringSSL 把 context 置空，两次 context 都是 Hash("")。
+        derive_exporter(&self.exporter_master, len)
     }
 
     // ---- 记录层 ----
@@ -601,6 +608,15 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// TLS 1.3 exporter（BoringSSL `tls13_export_keying_material` 两层结构）。
+/// 抽成纯函数以便用固定向量回归测试。
+fn derive_exporter(exporter_master: &[u8; 32], len: usize) -> Vec<u8> {
+    let empty_hash = Sha256::digest([]);
+    // 第一层 label 是 "adb-label\0"（10 字节，含结尾 NUL），见 export_keying_material 注释。
+    let derived = expand_label(exporter_master, "adb-label\0", &empty_hash, 32);
+    expand_label(&derived, "exporter", &empty_hash, len)
+}
+
 fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC 接受任意长度密钥");
     mac.update(data);
@@ -660,6 +676,30 @@ mod tests {
             hex(&hs),
             "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac"
         );
+    }
+
+    #[test]
+    fn exporter_matches_boringssl_two_layer_vector() {
+        // 用 BoringSSL `CRYPTO_tls13_hkdf_expand_label` 的逐字节逻辑（已对照
+        // ssl/tls13_enc.cc + crypto/fipsmodule/tls/kdf.cc.inc）生成的固定向量。
+        // 关键：第一层 label 必须是 "adb-label\0"（10 字节含 NUL），与 AOSP
+        // SSL_export_keying_material(..., "adb-label", sizeof=10, ...) 一致。
+        let es: [u8; 32] = (0..32u8).collect::<Vec<_>>().try_into().unwrap();
+        let out = derive_exporter(&es, 64);
+        assert_eq!(
+            hex(&out),
+            "a9eec854537abce7224ba7ac1e0edb2da159716433c843df09ae9c09bdb073e48\
+             5ad61d89ec37f0e2a654b852b92aeeebb480345282e7ed5549d3146b04c5ebb"
+        );
+        // 空 label 会导出完全不同的值——这是之前配对失败的根因，防止回退。
+        let empty_hash = Sha256::digest([]);
+        let wrong = expand_label(
+            &expand_label(&es, "", &empty_hash, 32),
+            "exporter",
+            &empty_hash,
+            64,
+        );
+        assert_ne!(out, wrong);
     }
 
     #[test]
