@@ -120,10 +120,14 @@ ls / screencap / forward / reverse / logcat …）输出与哈希完全一致，
 
 - server 默认监听 `127.0.0.1:5037`，与 Google adb 互斥；若端口被占用，请先 `adb kill-server`。
 - 文件传输在设备支持时使用 `sendrecv_v2`（>64 KiB 的文件）与 `stat_v2`；
-  `ls` 仍走 SYNC v1 的 `LIST`（未实现 `ls_v2`），每条目一次 `STAT`。
-- `-z/-Z`（brotli/lz4/zstd 压缩）尚未实现：v2 的 flags 固定为 0（不压缩）。
-- `pull` 大文件吞吐约为官方的 1/4（5 MiB：330 ms vs 75 ms），原因是多一层
-  server 转发线程；push 已基本持平（361 ms vs 300 ms）。
+  `ls`/目录列举在设备声明 `ls_v2` 时走 `LIS2`（DNT2 自带 size/mtime，省掉逐条目
+  `STAT`），否则回退 SYNC v1 `LIST`。
+- `-z/-Z`（brotli/lz4/zstd 压缩）尚未实现：v2 的 flags 固定为 0（不压缩），
+  这是为保持低依赖、仅 6 个纯 Rust 密码学依赖的有意取舍。
+- `pull` 大文件吞吐：server 转发与本地写入已做批量聚合优化，64 MiB 实测
+  从约 2.0–2.35 s 降到 0.91–1.13 s（约 2.2 倍，~70 MB/s）；push 此前已基本持平官方。
+- `backup`/`restore` 已补齐命令与服务串（抓帧确认与官方逐字节一致），但因
+  Android 12+ 已废弃该能力、且需设备 GUI 确认，自动化环境会 10 秒超时。
 - `pair`（Android 11 无线调试配对）已完整实现并端到端验证通过（TLS 1.3 +
   SPAKE2 + AES-128-GCM，均自研）。根因是 TLS exporter label：AOSP/BoringSSL
   用的是带结尾 NUL 的 `"adb-label\0"`（`sizeof=10`），原实现用了空 label，
