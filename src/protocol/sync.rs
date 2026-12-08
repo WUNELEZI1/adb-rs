@@ -88,12 +88,18 @@ impl FileStat {
 }
 
 /// A single directory entry returned by [`sync_list`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DirEntry {
     pub name: String,
     pub mode: u32,
     pub size: u64,
     pub mtime: u64,
+    /// 以下字段仅 `ls_v2`（DENT2）提供；v1 保持默认 0。
+    pub uid: u32,
+    pub gid: u32,
+    pub nlink: u32,
+    pub dev: u64,
+    pub ino: u64,
 }
 
 impl DirEntry {
@@ -102,6 +108,14 @@ impl DirEntry {
     }
     pub fn is_file(&self) -> bool {
         self.mode & 0o170000 == 0o100000
+    }
+    /// DENT2 自带 size/mtime/mode，可直接当作 stat 结果，省掉一次 STAT 往返。
+    pub fn as_stat(&self) -> FileStat {
+        FileStat {
+            mode: self.mode,
+            size: self.size,
+            mtime: self.mtime,
+        }
     }
 }
 
@@ -198,6 +212,43 @@ pub fn sync_list<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<
     Ok(out)
 }
 
+/// `ls_v2` 列表（`LIS2`/`DNT2`）：AOSP `sync_dent_v2` 是 id 之后的 **72 字节**
+/// 定长头（error4 dev8 ino8 mode4 nlink4 uid4 gid4 size8 atime8 mtime8 ctime8
+/// namelen4）+ namelen 字节名字；`DONE` 用同一结构补零。与 v1 的 20 字节
+/// DENT 不同，读错长度会导致后续帧错位。
+pub fn sync_list_v2<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<Vec<DirEntry>> {
+    sync_write(stream, b"LIS2", path.as_bytes())?;
+    let mut out = Vec::new();
+    loop {
+        let mut id = [0u8; 4];
+        stream.read_exact(&mut id)?;
+        match &id {
+            b"DONE" => {
+                // DENT2 的 DONE 是 sync_dent_v2 全零结构：id 之后 72 字节。
+                let _ = sync_read_exact(stream, 72)?;
+                break;
+            }
+            b"DNT2" => {
+                let hdr = sync_read_exact(stream, 72)?;
+                let name_len = u32::from_le_bytes(hdr[68..72].try_into().unwrap()) as usize;
+                let name = sync_read_exact(stream, name_len)?;
+                let mut body = Vec::with_capacity(72 + name_len);
+                body.extend_from_slice(&hdr);
+                body.extend_from_slice(&name);
+                out.push(parse_dent_v2(&body)?);
+            }
+            b"FAIL" => {
+                let mut l = [0u8; 4];
+                stream.read_exact(&mut l)?;
+                let msg = sync_read_exact(stream, u32::from_le_bytes(l) as usize)?;
+                bail!("sync LIST_V2 failed: {}", String::from_utf8_lossy(&msg));
+            }
+            other => bail!("sync_list_v2: unexpected id {other:?}"),
+        }
+    }
+    Ok(out)
+}
+
 /// Send `QUIT` to gracefully close the `sync:` session.
 pub fn sync_quit<S: Write + Unpin>(stream: &mut S) -> Result<()> {
     sync_write(stream, b"QUIT", &[])
@@ -242,6 +293,44 @@ pub(crate) fn parse_dent(body: &[u8]) -> Result<DirEntry> {
         mode,
         size,
         mtime,
+        ..Default::default()
+    })
+}
+
+/// Parse a `DNT2` payload: `sync_dent_v2` 72-byte header followed by the name.
+pub(crate) fn parse_dent_v2(body: &[u8]) -> Result<DirEntry> {
+    if body.len() < 72 {
+        bail!("sync DENT2 payload too short ({} bytes)", body.len());
+    }
+    let u32le = |o: usize| u32::from_le_bytes(body[o..o + 4].try_into().unwrap());
+    let u64le = |o: usize| u64::from_le_bytes(body[o..o + 8].try_into().unwrap());
+    let error = u32le(0);
+    if error != 0 {
+        crate::bail!("sync DENT2 entry error: errno {error}");
+    }
+    let mode = u32le(20);
+    let size = u64le(36);
+    let mtime = u64le(52);
+    let name_len = u32le(68) as usize;
+    let end = 72usize
+        .checked_add(name_len)
+        .ok_or_else(|| crate::anyhow!("sync DENT2 name length overflow"))?;
+    if end > body.len() {
+        bail!(
+            "sync DENT2 name is truncated (declared {name_len} bytes, have {})",
+            body.len() - 72
+        );
+    }
+    Ok(DirEntry {
+        name: String::from_utf8_lossy(&body[72..end]).into_owned(),
+        mode,
+        size,
+        mtime,
+        uid: u32le(28),
+        gid: u32le(32),
+        nlink: u32le(24),
+        dev: u64le(4),
+        ino: u64le(12),
     })
 }
 
@@ -363,6 +452,91 @@ mod tests {
         assert!(entries[0].is_file());
         assert_eq!(entries[1].name, "sub");
         assert!(entries[1].is_dir());
+        dev_task.join().unwrap();
+    }
+
+    #[test]
+    fn dent2_payload_parses_all_fields() {
+        // sync_dent_v2 header (72 bytes after id):
+        // error4 dev8 ino8 mode4 nlink4 uid4 gid4 size8 atime8 mtime8 ctime8 namelen4
+        let mut b = vec![0u8; 72];
+        let put32 =
+            |o: usize, v: u32, b: &mut Vec<u8>| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        let put64 =
+            |o: usize, v: u64, b: &mut Vec<u8>| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        put32(0, 0, &mut b); // error
+        put64(4, 0x800, &mut b); // dev
+        put64(12, 0x1234, &mut b); // ino
+        put32(20, 0o100644, &mut b); // mode
+        put32(24, 2, &mut b); // nlink
+        put32(28, 1000, &mut b); // uid
+        put32(32, 1001, &mut b); // gid
+        put64(36, 4096, &mut b); // size
+        put64(52, 1_700_000_000, &mut b); // mtime
+        put32(68, 8, &mut b); // namelen
+        b.extend_from_slice(b"file.txt");
+        let e = parse_dent_v2(&b).unwrap();
+        assert_eq!(e.name, "file.txt");
+        assert_eq!(e.mode, 0o100644);
+        assert_eq!(e.size, 4096);
+        assert_eq!(e.mtime, 1_700_000_000);
+        assert_eq!(e.uid, 1000);
+        assert_eq!(e.gid, 1001);
+        assert_eq!(e.nlink, 2);
+        assert_eq!(e.dev, 0x800);
+        assert_eq!(e.ino, 0x1234);
+        assert!(e.is_file());
+        let st = e.as_stat();
+        assert_eq!((st.mode, st.size, st.mtime), (e.mode, 4096, 1_700_000_000));
+    }
+
+    #[test]
+    fn dent2_rejects_short_and_error_entries() {
+        assert!(parse_dent_v2(&[0u8; 40]).is_err());
+        let mut b = vec![0u8; 72];
+        b[0..4].copy_from_slice(&2u32.to_le_bytes()); // errno 2
+        assert!(parse_dent_v2(&b).is_err());
+        let mut b = vec![0u8; 72];
+        b[68..72].copy_from_slice(&100u32.to_le_bytes());
+        b.extend_from_slice(b"short");
+        assert!(parse_dent_v2(&b).is_err());
+    }
+
+    #[test]
+    fn list_v2_parses_dent2_and_consumes_full_done() {
+        // DNT2/DONE are sync_dent_v2 (72-byte header after id) — pin the exact
+        // size so a future change cannot desynchronise the stream.
+        let (mut client, mut dev) = crate::rt::duplex(1024);
+        let dev_task = std::thread::spawn(move || {
+            let mut h = [0u8; 8];
+            dev.read_exact(&mut h).unwrap();
+            assert_eq!(&h[0..4], b"LIS2");
+            let len = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut path = vec![0u8; len];
+            dev.read_exact(&mut path).unwrap();
+            assert_eq!(&path, b"/sdcard");
+
+            let mut out = Vec::new();
+            for name in ["a.txt", "sub"] {
+                let mut ent = Vec::new();
+                ent.extend_from_slice(b"DNT2");
+                ent.extend_from_slice(&[0u8; 72]);
+                ent[4 + 20..4 + 24].copy_from_slice(&0o100644u32.to_le_bytes());
+                ent[4 + 36..4 + 44].copy_from_slice(&10u64.to_le_bytes());
+                ent[4 + 68..4 + 72].copy_from_slice(&(name.len() as u32).to_le_bytes());
+                ent.extend_from_slice(name.as_bytes());
+                out.extend_from_slice(&ent);
+            }
+            // DONE: 76 bytes total (id + 72 zero bytes).
+            out.extend_from_slice(b"DONE");
+            out.extend_from_slice(&[0u8; 72]);
+            dev.write_all(&out).unwrap();
+        });
+        let entries = sync_list_v2(&mut client, "/sdcard").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "a.txt");
+        assert_eq!(entries[0].size, 10);
+        assert_eq!(entries[1].name, "sub");
         dev_task.join().unwrap();
     }
 

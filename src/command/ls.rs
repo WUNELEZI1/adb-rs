@@ -1,11 +1,12 @@
 //! `adb-rs ls [-l] [-R] <remote>` — list a device directory via the `sync:`
-//! LIST protocol.
+//! LIST protocol (LIST v1 or LS2 v2 depending on device features).
 
 use crate::error::Result;
 
 use crate::client::AdbClient;
+use crate::command::push::SyncCaps;
 use crate::command::resolve_serial;
-use crate::protocol::sync::{sync_list, sync_quit};
+use crate::protocol::sync::sync_quit;
 
 #[derive(Default)]
 pub struct LsOpts {
@@ -17,10 +18,11 @@ pub struct LsOpts {
 
 pub fn run(client: &mut AdbClient, serial: Option<&str>, remote: &str, opts: LsOpts) -> Result<()> {
     let serial = resolve_serial(client, serial)?;
+    let caps = SyncCaps::from_features(&client.device_features(&serial));
     client.transport(&serial)?;
     client.open_device_service("sync:")?;
     let mut stream = client.take_stream();
-    list_recursive(&mut stream, remote, &opts)?;
+    list_recursive(&mut stream, remote, &opts, caps)?;
     let _ = sync_quit(&mut stream);
     Ok(())
 }
@@ -29,8 +31,9 @@ fn list_recursive<S: std::io::Read + std::io::Write + Unpin>(
     stream: &mut S,
     path: &str,
     opts: &LsOpts,
+    caps: SyncCaps,
 ) -> Result<()> {
-    let entries = sync_list(stream, path)?;
+    let entries = caps.list(stream, path)?;
     for entry in &entries {
         let child = format!("{}/{}", path.trim_end_matches('/'), entry.name);
         if opts.long {
@@ -48,7 +51,7 @@ fn list_recursive<S: std::io::Read + std::io::Write + Unpin>(
         // "." / ".." 也在列表里，递归时必须跳过，否则原地打转。
         if opts.recursive && entry.is_dir() && entry.name != "." && entry.name != ".." {
             println!("{}:", child);
-            list_recursive(stream, &child, opts)?;
+            list_recursive(stream, &child, opts, caps)?;
         }
     }
     Ok(())
