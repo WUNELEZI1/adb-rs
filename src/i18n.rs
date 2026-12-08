@@ -176,6 +176,8 @@ Commands:
   push <local> <remote>  Push a local file to the device
   pull <remote> <local>  Pull a file from the device
   install <apk>      Install an APK
+  backup [-f FILE] [opts] [PKG...]  Back up app data (deprecated)
+  restore <file>     Restore a backup archive (deprecated)
   reboot [mode]      Reboot the device (bootloader/recovery/...)
   logcat             Stream device logcat
   ls [options] <remote>  List a device directory (-l long format, -R recursive)
@@ -214,6 +216,8 @@ const HELP_ZH_CN: &str = r#"adb-rs 0.1.0
   push <local> <remote>  推送本地文件到设备
   pull <remote> <local>  从设备拉取文件
   install <apk>      安装 APK
+  backup [-f 文件] [选项] [包名...]  备份应用数据（已废弃）
+  restore <文件>     恢复备份归档（已废弃）
   reboot [mode]      重启设备（bootloader/recovery/...）
   logcat             实时输出设备 logcat
   ls [options] <remote>  列出设备目录（-l 长格式，-R 递归）
@@ -252,6 +256,8 @@ Commandes :
   push <local> <remote>  Envoie un fichier local vers l'appareil
   pull <remote> <local>  Récupère un fichier depuis l'appareil
   install <apk>      Installe un APK
+  backup [-f FICHIER] [opts] [PKG...]  Sauvegarde des données (obsolète)
+  restore <fichier>  Restaure une sauvegarde (obsolète)
   reboot [mode]      Redémarre l'appareil (bootloader/recovery/...)
   logcat             Flux logcat de l'appareil
   ls [options] <remote>  Liste un répertoire de l'appareil (-l long, -R récursif)
@@ -290,6 +296,8 @@ ADB-клиент и сервер на чистом Rust (без adb.exe)
   push <local> <remote>  Отправить локальный файл на устройство
   pull <remote> <local>  Скачать файл с устройства
   install <apk>      Установить APK
+  backup [-f ФАЙЛ] [опции] [PKG...]  Резервная копия (устарело)
+  restore <файл>     Восстановить из копии (устарело)
   reboot [mode]      Перезагрузить устройство (bootloader/recovery/...)
   logcat             Поток logcat устройства
   ls [options] <remote>  Список файлов каталога устройства (-l подробно, -R рекурсивно)
@@ -328,6 +336,8 @@ Comandos:
   push <local> <remote>  Envía un archivo local al dispositivo
   pull <remote> <local>  Descarga un archivo del dispositivo
   install <apk>      Instala un APK
+  backup [-f ARCHIVO] [opts] [PKG...]  Copia de datos (obsoleto)
+  restore <archivo>  Restaurar una copia (obsoleto)
   reboot [mode]      Reinicia el dispositivo (bootloader/recovery/...)
   logcat             Transmite el logcat del dispositivo
   ls [options] <remote>  Lista un directorio del dispositivo (-l largo, -R recursivo)
@@ -366,6 +376,8 @@ const HELP_AR: &str = r#"adb-rs 0.1.0
   push <local> <remote>  دفع ملف محلي إلى الجهاز
   pull <remote> <local>  سحب ملف من الجهاز
   install <apk>      تثبيت APK
+  backup [-f ملف] [خيارات] [PKG...]  نسخ احتياطي (مهمل)
+  restore <ملف>     استعادة نسخة احتياطية (مهمل)
   reboot [mode]      إعادة تشغيل الجهاز (bootloader/recovery/...)
   logcat             بث logcat من الجهاز
   ls [options] <remote>  عرض دليل على الجهاز (-l تفصيلي، -R متكرر)

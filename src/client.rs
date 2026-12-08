@@ -278,3 +278,9 @@ fn read_status(stream: &mut TcpStream) -> Result<(bool, Vec<u8>)> {
         crate::bail!("adb: bad status {:?}", s)
     }
 }
+
+/// backup/restore 窥探设备响应的超时（毫秒）。设备端需 GUI 确认，超时后
+/// 按官方行为提示用户，而不是无限等待。
+pub fn default_read_timeout_ms() -> u64 {
+    10_000
+}
