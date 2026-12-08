@@ -109,6 +109,12 @@ pub enum Commands {
     Sideload {
         file: String,
     },
+    Backup {
+        args: Vec<String>,
+    },
+    Restore {
+        args: Vec<String>,
+    },
     Mdns {
         check: bool,
     },
@@ -386,6 +392,12 @@ fn parse_cli(raw: &[String]) -> Result<Cli> {
         "detach" => Commands::Detach,
         "sideload" => Commands::Sideload {
             file: need(&args, 0, "file", "sideload")?,
+        },
+        "backup" => Commands::Backup {
+            args: rest[1..].to_vec(),
+        },
+        "restore" => Commands::Restore {
+            args: rest[1..].to_vec(),
         },
         "mdns" => match p.first().map(|s| s.as_str()) {
             Some("check") => Commands::Mdns { check: true },
@@ -700,6 +712,12 @@ fn main() -> Result<()> {
                 Commands::Detach => command::extra::detach(&mut client)?,
                 Commands::Sideload { file } => {
                     command::extra::sideload(&mut client, cli.serial.as_deref(), &file)?
+                }
+                Commands::Backup { args } => {
+                    command::extra::backup(&mut client, cli.serial.as_deref(), &args)?
+                }
+                Commands::Restore { args } => {
+                    command::extra::restore(&mut client, cli.serial.as_deref(), &args)?
                 }
                 Commands::Reboot { mode } => {
                     command::reboot::run(&mut client, cli.serial.as_deref(), mode.as_deref())?

@@ -302,3 +302,238 @@ pub fn keygen(file: &str) -> Result<()> {
     println!("wrote {file} and {file}.pub");
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// backup / restore
+//
+// 抓官方 adb 1.0.41 的 wire 确认（见 docs）：
+//   * `backup: '-all' '-apk'\0`   —— 参数用单引号包裹、空格分隔
+//   * `restore:\0`                —— 无参数，归档字节随后写入
+// `-f FILE` 是客户端本地选项，不发给设备。设备端需要 GUI 确认，自动化环境
+// 可能一直等待，因此读响应设超时；`.ab` 内容由设备端 backupmanager 生成，
+// 客户端只做字节透传，不解析格式。
+// ---------------------------------------------------------------------------
+
+const BACKUP_FLAGS: &[&str] = &[
+    "-apk",
+    "-noapk",
+    "-obb",
+    "-noobb",
+    "-shared",
+    "-noshared",
+    "-all",
+    "-system",
+    "-nosystem",
+];
+
+/// 解析 `backup` 的原始参数，返回 (本地输出文件, 服务串参数列表)。
+/// 与官方一致：无 `-all/-shared` 且无包名时报错。
+fn parse_backup_args(args: &[String]) -> Result<(String, Vec<String>)> {
+    let mut file = String::new();
+    let mut params: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "-f" {
+            if i + 1 >= args.len() {
+                crate::bail!("backup: -f requires a filename");
+            }
+            file = args[i + 1].clone();
+            i += 2;
+            continue;
+        }
+        if let Some(f) = a.strip_prefix("-f=") {
+            file = f.to_string();
+            i += 1;
+            continue;
+        }
+        if BACKUP_FLAGS.contains(&a.as_str()) {
+            // 官方把 flag 原样（含前导 `-`）用单引号包裹发给设备。
+            params.push(a.clone());
+        } else if a.starts_with('-') {
+            crate::bail!("backup: unknown option {a}");
+        } else {
+            // 包名
+            params.push(a.clone());
+        }
+        i += 1;
+    }
+    let has_scope = params.iter().any(|p| p == "-all" || p == "-shared");
+    let has_package = params.iter().any(|p| !p.starts_with('-'));
+    if !has_scope && !has_package {
+        crate::bail!("backup either needs a list of packages or -all/-shared");
+    }
+    if file.is_empty() {
+        // 官方 `adb backup` 无 -f 时默认写到当前目录 backup.ab。
+        file = "backup.ab".to_string();
+    }
+    Ok((file, params))
+}
+
+/// 把参数渲染成官方 wire 格式：`'-all' '-apk'`，特殊字符用反斜杠转义。
+fn quote_backup_params(params: &[String]) -> String {
+    params
+        .iter()
+        .map(|p| {
+            let escaped = p.replace('\\', "\\\\").replace('\'', "\\'");
+            format!("'{escaped}'")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn backup(client: &mut AdbClient, serial: Option<&str>, args: &[String]) -> Result<()> {
+    eprintln!("WARNING: adb backup is deprecated and may be removed in a future release");
+    let (file, params) = parse_backup_args(args)?;
+    let s = resolve_serial(client, serial)?;
+    client.transport(&s)?;
+    let service = format!("backup: {}", quote_backup_params(&params));
+    client.open_device_service(&service)?;
+    let mut stream = client.take_stream();
+
+    // 设备端需要用户在屏幕上确认。若未确认/不支持，adbd 会立刻回 FAIL 并关闭；
+    // 若已确认，则直接推送 .ab 字节流。用一次带超时的窥探区分两种情况。
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(
+        crate::client::default_read_timeout_ms(),
+    )));
+    let mut peek = [0u8; 64];
+    match stream.read(&mut peek) {
+        Ok(0) => {
+            crate::bail!("backup failed: device closed the connection (backup not confirmed?)")
+        }
+        Ok(n) => {
+            let text = String::from_utf8_lossy(&peek[..n]);
+            if text.starts_with("FAIL") {
+                crate::bail!("backup failed: {}", text.trim_start_matches("FAIL").trim());
+            }
+            // 已确认：peek 到的就是 .ab 数据开头，继续写完整个文件。
+            let mut f = std::fs::File::create(&file).with_context(|| format!("create {file}"))?;
+            f.write_all(&peek[..n])?;
+            let mut total = n as u64;
+            let mut buf = [0u8; 65536];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(k) => {
+                        f.write_all(&buf[..k])?;
+                        total += k as u64;
+                    }
+                }
+            }
+            eprintln!("backup complete ({total} bytes) -> {file}");
+            Ok(())
+        }
+        Err(_) => {
+            // 超时：设备正在等待 GUI 确认，按官方行为提示用户。
+            crate::bail!("backup failed: timed out waiting for device confirmation")
+        }
+    }
+}
+
+pub fn restore(client: &mut AdbClient, serial: Option<&str>, args: &[String]) -> Result<()> {
+    eprintln!("WARNING: adb restore is deprecated and may be removed in a future release");
+    if args.is_empty() {
+        crate::bail!("usage: adb restore FILENAME [ARG]...");
+    }
+    let file = &args[0];
+    let mut f = std::fs::File::open(file).with_context(|| format!("open {file}"))?;
+    let s = resolve_serial(client, serial)?;
+    client.transport(&s)?;
+    client.open_device_service("restore:")?;
+    let mut stream = client.take_stream();
+
+    // 与 backup 同理：设备需 GUI 确认。先窥探一次，避免把 FAIL 文本写进归档。
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(
+        crate::client::default_read_timeout_ms(),
+    )));
+    let mut peek = [0u8; 64];
+    match stream.read(&mut peek) {
+        Ok(0) => crate::bail!("restore failed: device closed the connection"),
+        Ok(n) => {
+            let text = String::from_utf8_lossy(&peek[..n]);
+            if text.starts_with("FAIL") {
+                crate::bail!("restore failed: {}", text.trim_start_matches("FAIL").trim());
+            }
+            // 设备已就绪（可能回了 OKAY 或直接接收），把归档字节写入。
+            let mut buf = [0u8; 65536];
+            let mut total = 0u64;
+            loop {
+                let k = f.read(&mut buf)?;
+                if k == 0 {
+                    break;
+                }
+                stream.write_all(&buf[..k]).context("restore write")?;
+                total += k as u64;
+            }
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let out = drain(stream);
+            let out = String::from_utf8_lossy(&out);
+            if !out.trim().is_empty() {
+                print!("{out}");
+            }
+            eprintln!("restore complete ({total} bytes)");
+            Ok(())
+        }
+        Err(_) => crate::bail!("restore failed: timed out waiting for device confirmation"),
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    fn s(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn backup_args_all_apk_with_file() {
+        let (file, params) = parse_backup_args(&s(&["-all", "-apk", "-f", "/tmp/x.ab"])).unwrap();
+        assert_eq!(file, "/tmp/x.ab");
+        assert_eq!(params, s(&["-all", "-apk"]));
+        // 与官方 wire 抓取一致：`backup: '-all' '-apk'`
+        assert_eq!(quote_backup_params(&params), "'-all' '-apk'");
+    }
+
+    #[test]
+    fn backup_args_packages_and_flags_interleaved() {
+        let (file, params) = parse_backup_args(&s(&[
+            "com.example.app",
+            "-nosystem",
+            "-f=out.ab",
+            "com.other",
+        ]))
+        .unwrap();
+        assert_eq!(file, "out.ab");
+        assert_eq!(params, s(&["com.example.app", "-nosystem", "com.other"]));
+        assert_eq!(
+            quote_backup_params(&params),
+            "'com.example.app' '-nosystem' 'com.other'"
+        );
+    }
+
+    #[test]
+    fn backup_requires_scope_or_package() {
+        assert!(parse_backup_args(&s(&["-f", "x.ab"])).is_err());
+        assert!(parse_backup_args(&s(&["-apk"])).is_err());
+        assert!(parse_backup_args(&s(&["-all"])).is_ok());
+        assert!(parse_backup_args(&s(&["com.example.app"])).is_ok());
+    }
+
+    #[test]
+    fn backup_default_file() {
+        let (file, _) = parse_backup_args(&s(&["-all"])).unwrap();
+        assert_eq!(file, "backup.ab");
+    }
+
+    #[test]
+    fn quote_escapes_single_quote_and_backslash() {
+        let q = quote_backup_params(&s(&["a'b", "c\\d"]));
+        assert_eq!(q, "'a\\'b' 'c\\\\d'");
+    }
+
+    #[test]
+    fn unknown_option_rejected() {
+        assert!(parse_backup_args(&s(&["-bogus", "-all"])).is_err());
+    }
+}
