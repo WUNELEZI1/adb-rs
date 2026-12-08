@@ -15,7 +15,7 @@ use crate::protocol::host::{
 };
 use crate::server::packet::{encode_fail, read_local_message, write_okay_data};
 use crate::server::parser::{HostService, WaitForKind, parse_host};
-use crate::transport::{DeviceConnection, StreamReader, StreamWriter};
+use crate::transport::{DeviceConnection, StreamReader, StreamWriter, TryRead};
 
 /// One registered `forward` entry, owned by the server process.
 struct ForwardEntry {
@@ -526,11 +526,36 @@ fn proxy_stream(stream: TcpStream, writer: StreamWriter, mut reader: StreamReade
         w.close();
     });
     let t2 = std::thread::spawn(move || {
-        while let Some(data) = reader.read() {
-            debug!("proxy device->client {} bytes", data.len());
-            if cw.write_all(&data).is_err() {
+        // 聚合写：设备侧每个 WRTE 帧约 64 KiB，逐块 write_all 会产生上千次
+        // syscall。读到第一块后，把 channel 里已缓存的块一并取走合并成一次
+        // 大 write（上限 1 MiB 防止无限累积导致延迟）。对上层是透明字节流，
+        // 不改变帧边界语义；FIN 语义在循环结束后保持一致。
+        const BATCH_LIMIT: usize = 1024 * 1024;
+        let mut batch: Vec<u8> = Vec::with_capacity(BATCH_LIMIT);
+        let mut pending = reader.read();
+        while let Some(first) = pending {
+            batch.clear();
+            batch.extend_from_slice(&first);
+            let mut ended = false;
+            while batch.len() < BATCH_LIMIT {
+                match reader.try_read() {
+                    TryRead::Data(chunk) => batch.extend_from_slice(&chunk),
+                    TryRead::WouldBlock => break,
+                    TryRead::End => {
+                        ended = true;
+                        break;
+                    }
+                }
+            }
+            debug!("proxy device->client {} bytes (batch)", batch.len());
+            if cw.write_all(&batch).is_err() {
                 break;
             }
+            // 已在批次内读到流结束信号：写出后立即退出，不再阻塞等待。
+            if ended {
+                break;
+            }
+            pending = reader.read();
         }
         // 设备侧流结束 -> 给客户端发 FIN。仅 drop 不够：t1 还持有同一 socket
         // 的克隆，内核不会发出 FIN，客户端会一直阻塞在读上（shell/pull 卡死）。

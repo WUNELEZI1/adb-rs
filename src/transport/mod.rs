@@ -371,6 +371,17 @@ impl StreamWriter {
     }
 }
 
+/// 非阻塞读取的三态结果，避免把「流结束」与「暂时无数据」混淆。
+#[derive(Debug)]
+pub enum TryRead {
+    /// 读到一块数据。
+    Data(Vec<u8>),
+    /// 流结束（对端关闭）；消费者应停止并发送 FIN。
+    End,
+    /// channel 暂时无数据，可稍后再读。
+    WouldBlock,
+}
+
 /// Reading half of a [`StreamHandle`].
 pub struct StreamReader {
     in_rx: mpsc::Receiver<Option<Vec<u8>>>,
@@ -379,6 +390,19 @@ pub struct StreamReader {
 impl StreamReader {
     pub fn read(&mut self) -> Option<Vec<u8>> {
         self.in_rx.recv().flatten()
+    }
+
+    /// 非阻塞读取，三态返回，供 server 转发线程聚合数据块。
+    ///
+    /// 必须区分「流结束信号」与「暂时无数据」：若把结束信号 `Some(None)`
+    /// 误当成空而消费掉，外层循环会永久阻塞（pull/shell 卡死）。
+    pub fn try_read(&mut self) -> TryRead {
+        match self.in_rx.try_recv() {
+            Ok(Some(data)) => TryRead::Data(data),
+            Ok(None) => TryRead::End,
+            Err(mpsc::TryRecvError::Empty) => TryRead::WouldBlock,
+            Err(mpsc::TryRecvError::Disconnected) => TryRead::End,
+        }
     }
 }
 
@@ -1026,6 +1050,28 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn stream_reader_try_read_distinguishes_end_from_would_block() {
+        // 聚合写正确性依赖三态语义：流结束信号 (Some(None)) 不能被当成空
+        // 吞掉，否则外层循环会永久阻塞。直接构造 channel 验证。
+        let (tx, rx) = mpsc::channel(16);
+        let mut reader = StreamReader { in_rx: rx };
+        // 尚无数据
+        assert!(matches!(reader.try_read(), TryRead::WouldBlock));
+        // 数据块
+        tx.send(Some(b"chunk".to_vec())).unwrap();
+        match reader.try_read() {
+            TryRead::Data(d) => assert_eq!(d, b"chunk"),
+            other => panic!("expected Data, got {other:?}"),
+        }
+        // 流结束信号：必须报告 End，不是 WouldBlock/Data
+        tx.send(None).unwrap();
+        assert!(matches!(reader.try_read(), TryRead::End));
+        // channel 关闭后也是 End
+        drop(tx);
+        assert!(matches!(reader.try_read(), TryRead::End));
+    }
 
     /// Read one full ADB frame from the actor's output channel.
     fn recv_frame(rx: &mut mpsc::Receiver<Vec<u8>>) -> AdbMessage {
