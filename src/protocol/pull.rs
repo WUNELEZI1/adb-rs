@@ -48,14 +48,18 @@ fn recv_into_file<S: Read + Write + Unpin>(
         let (id, len) = sync_read_header(stream)?;
         match &id {
             b"DATA" => {
+                // 整条 DATA 载荷一次读入、一次写盘：设备侧块大小固定 64 KiB，
+                // 逐块 write 会产生上千次 syscall；合并后大幅减少（对字节流
+                // 内容无影响）。
                 let mut remaining = len as usize;
+                let mut buf = Vec::with_capacity(remaining.min(SYNC_DATA_MAX * 16));
                 while remaining > 0 {
                     let chunk = remaining.min(SYNC_DATA_MAX);
-                    let data = sync_read_exact(stream, chunk)?;
-                    file.write_all(&data)?;
+                    buf.extend_from_slice(&sync_read_exact(stream, chunk)?);
                     remaining -= chunk;
-                    on_progress(chunk as u64);
                 }
+                file.write_all(&buf)?;
+                on_progress(buf.len() as u64);
             }
             b"DONE" => break,
             b"FAIL" => {
