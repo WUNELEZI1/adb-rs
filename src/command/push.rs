@@ -9,13 +9,16 @@ use crate::client::AdbClient;
 use crate::command::resolve_serial;
 use crate::error::{Context, Result};
 use crate::protocol::push::{push_file, push_file_v2};
-use crate::protocol::sync::{FileStat, sync_quit, sync_stat, sync_stat_v2};
+use crate::protocol::sync::{
+    DirEntry, FileStat, sync_list, sync_list_v2, sync_quit, sync_stat, sync_stat_v2,
+};
 
 /// 设备支持的 sync 扩展（来自 CNXN banner）。
 #[derive(Clone, Copy, Default)]
 pub struct SyncCaps {
     pub stat_v2: bool,
     pub sendrecv_v2: bool,
+    pub ls_v2: bool,
 }
 
 impl SyncCaps {
@@ -23,6 +26,7 @@ impl SyncCaps {
         Self {
             stat_v2: features.iter().any(|f| f == "stat_v2"),
             sendrecv_v2: features.iter().any(|f| f == "sendrecv_v2"),
+            ls_v2: features.iter().any(|f| f == "ls_v2"),
         }
     }
 
@@ -35,6 +39,19 @@ impl SyncCaps {
             sync_stat_v2(stream, path)
         } else {
             sync_stat(stream, path)
+        }
+    }
+
+    /// 按设备能力列举目录：支持 `ls_v2` 走 `LS2`，否则回退 v1 `LIST`。
+    pub fn list<S: std::io::Read + std::io::Write + Unpin>(
+        &self,
+        stream: &mut S,
+        path: &str,
+    ) -> Result<Vec<DirEntry>> {
+        if self.ls_v2 {
+            sync_list_v2(stream, path)
+        } else {
+            sync_list(stream, path)
         }
     }
 }

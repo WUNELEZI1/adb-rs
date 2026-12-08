@@ -10,7 +10,7 @@ use crate::command::push::SyncCaps;
 use crate::command::resolve_serial;
 use crate::error::Result;
 use crate::protocol::pull::{pull_file, pull_file_v2};
-use crate::protocol::sync::{FileStat, sync_list, sync_quit};
+use crate::protocol::sync::{FileStat, sync_quit};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PullOpts {
@@ -72,11 +72,17 @@ fn pull_recursive<S: std::io::Read + std::io::Write + Unpin>(
 ) -> Result<()> {
     if stat.is_dir() {
         std::fs::create_dir_all(local)?;
-        let entries = sync_list(stream, remote)?;
+        let entries = caps.list(stream, remote)?;
         for entry in entries.iter().filter(|e| e.name != "." && e.name != "..") {
             let child_remote = format!("{}/{}", remote.trim_end_matches('/'), entry.name);
             let child_local = local.join(&entry.name);
-            let child_stat = caps.stat(stream, &child_remote)?;
+            // ls_v2 的 DENT2 自带 mode/size/mtime，直接复用省掉一次 STAT 往返；
+            // v1 的 DENT 无 size/mtime，仍需单独 STAT。
+            let child_stat = if caps.ls_v2 {
+                entry.as_stat()
+            } else {
+                caps.stat(stream, &child_remote)?
+            };
             pull_recursive(
                 stream,
                 &child_remote,
