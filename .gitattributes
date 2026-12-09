@@ -1,0 +1,25 @@
+# 文本文件统一以 LF 落盘与入库，避免 Windows 上 core.autocrlf=true
+# 把 LF 转成 CRLF，导致 shell 脚本在 Linux/wine 下无法执行、
+# 且与归档包 SHA256SUMS 不一致。
+* text=auto eol=lf
+
+# vendor/ 是 cargo vendor 固化下来的第三方源码，
+# 其 .cargo-checksum.json 记录的是每个文件的字节级 sha256。
+# 一旦发生任何 EOL 转换，cargo 会报
+# "the listed checksum of ... has changed" 并拒绝离线构建。
+# 因此这里强制关闭文本转换（-text 等价于 binary）。
+vendor/** -text
+
+# 二进制与数据文件同样禁止转换。
+*.blb -text
+*.png -text
+*.jpg -text
+*.gz -text
+*.zip -text
+*.exe -text
+*.dll -text
+
+# Windows 批处理脚本保留 CRLF。
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
