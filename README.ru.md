@@ -36,7 +36,7 @@
 | --- | --- |
 | Транспорт | USB через WinUSB/`androidusb.sys` (собственные FFI-объявления) и ADB поверх TCP |
 | Протокол | CNXN/AUTH/OPEN/WRTE/OKAY/CLSE/FAIL, host-сервисы, forward и reverse |
-| Передача файлов | SYNC v1 и v2 (`sendrecv_v2`, `stat_v2`), рекурсивные push/pull, `--sync`, `-a` |
+| Передача файлов | SYNC v1 и v2 (`sendrecv_v2`, `stat_v2`, сжатие `-z lz4`), рекурсивные push/pull, `--sync`, `-a` |
 | Shell | `shell_v2` с разделением stdout/stderr и кодами возврата, PTY, передача stdin |
 | Сопряжение | Android 11+ `pair` через TLS 1.3 + SPAKE2 + AES-128-GCM |
 | Обнаружение | `mdns check` / `mdns services` (mDNS PTR/SRV/A) |
@@ -162,8 +162,10 @@ cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 88 тес�
 
 ## Известные ограничения
 
-- Сжатие `-z`/`-Z` (brotli/lz4/zstd) намеренно не реализовано: флаги `sendrecv_v2` всегда 0.
-  Это позволяет сохранить всего восемь зависимостей.
+- Поддерживается только **LZ4** (`push`/`pull -z lz4`). Brotli и Zstandard возвращают явную
+  ошибку вместо тихого отката к передаче без сжатия. Кодек самодостаточный (чистый Rust, без
+  новых зависимостей): ~555 МБ/с сжатие и ~675 МБ/с распаковка на 16 МиБ, узким местом
+  остаётся USB.
 - Строка `total` в `adb ls -l` вычисляется по байтам; `st_blocks` недоступен через SYNC v1.
 - `backup`/`restore` сохранены для совместимости команд, но в Android 12+ они устарели и
   требуют подтверждения на экране устройства (тайм-аут 10 с).

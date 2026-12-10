@@ -272,7 +272,7 @@ pub fn sync(
             Some(&s),
             &[local.to_string_lossy().into_owned()],
             &remote,
-            crate::command::push::PushOpts { sync: true },
+            crate::command::push::PushOpts { sync: true, compress: false },
         )?;
     }
     Ok(())

@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
 use crate::error::{Context, Result};
-use crate::protocol::push::{push_file, push_file_v2};
+use crate::protocol::push::{push_file, push_file_v2, push_file_v2_lz4};
 use crate::protocol::sync::{
     DirEntry, FileStat, sync_list, sync_list_v2, sync_quit, sync_stat, sync_stat_v2,
 };
@@ -18,6 +18,7 @@ use crate::protocol::sync::{
 pub struct SyncCaps {
     pub stat_v2: bool,
     pub sendrecv_v2: bool,
+    pub sendrecv_v2_lz4: bool,
     pub ls_v2: bool,
 }
 
@@ -26,6 +27,7 @@ impl SyncCaps {
         Self {
             stat_v2: features.iter().any(|f| f == "stat_v2"),
             sendrecv_v2: features.iter().any(|f| f == "sendrecv_v2"),
+            sendrecv_v2_lz4: features.iter().any(|f| f == "sendrecv_v2_lz4"),
             ls_v2: features.iter().any(|f| f == "ls_v2"),
         }
     }
@@ -60,6 +62,8 @@ impl SyncCaps {
 pub struct PushOpts {
     /// Push only changed files (size + mtime rule).
     pub sync: bool,
+    /// Negotiate LZ4 compression on `sendrecv_v2` when the device advertises it.
+    pub compress: bool,
 }
 
 pub fn run(
@@ -101,7 +105,7 @@ pub fn run(
                 &mut stream,
                 path,
                 &dest,
-                opts.sync,
+                opts,
                 caps,
                 &mut total,
                 &mut skipped,
@@ -116,7 +120,7 @@ pub fn run(
                 &mut stream,
                 path,
                 &dest,
-                opts.sync,
+                opts,
                 caps,
                 &mut total,
                 &mut skipped,
@@ -142,13 +146,13 @@ fn push_one<S: std::io::Read + std::io::Write + Unpin>(
     stream: &mut S,
     local: &Path,
     remote: &str,
-    sync: bool,
+    opts: PushOpts,
     caps: SyncCaps,
     total: &mut u64,
     skipped: &mut u64,
 ) -> Result<()> {
     let local_meta = std::fs::metadata(local)?;
-    if sync {
+    if opts.sync {
         let local_mtime = mtime_of(&local_meta);
         if let Ok(stat) = caps.stat(stream, remote)
             && stat.is_file()
@@ -162,7 +166,11 @@ fn push_one<S: std::io::Read + std::io::Write + Unpin>(
     // Large files use sendrecv_v2 (1 MiB chunks); small files stay on v1, matching official behaviour
     // and avoiding an extra setup round-trip per small file.
     if caps.sendrecv_v2 && local_meta.len() > 64 * 1024 {
-        push_file_v2(stream, local, remote, |n| *total += n)
+        if opts.compress && caps.sendrecv_v2_lz4 {
+            push_file_v2_lz4(stream, local, remote, |n| *total += n)
+        } else {
+            push_file_v2(stream, local, remote, |n| *total += n)
+        }
     } else {
         push_file(stream, local, remote, |n| *total += n)
     }
@@ -180,7 +188,7 @@ fn push_recursive<S: std::io::Read + std::io::Write + Unpin>(
     stream: &mut S,
     local: &Path,
     remote: &str,
-    sync: bool,
+    opts: PushOpts,
     caps: SyncCaps,
     total: &mut u64,
     skipped: &mut u64,
@@ -201,7 +209,7 @@ fn push_recursive<S: std::io::Read + std::io::Write + Unpin>(
                 stream,
                 &child_local,
                 &child_remote,
-                sync,
+                opts,
                 caps,
                 total,
                 skipped,
@@ -211,7 +219,7 @@ fn push_recursive<S: std::io::Read + std::io::Write + Unpin>(
                 stream,
                 &child_local,
                 &child_remote,
-                sync,
+                opts,
                 caps,
                 total,
                 skipped,
