@@ -1,8 +1,8 @@
-//! CLI 输出国际化（i18n）。
+//! CLI output internationalisation (i18n).
 //!
-//! 默认 `en-US`；支持 `en/en-US`、`zh-CN`、`fr/fr-FR`、`ru/ru-RU`、`es/es-ES`、`ar/ar-SA`。
-//! 语言来源优先级：命令行 `--language <LANG>`（任意位置）> `ADB_LANG` > `LC_ALL`/`LANG`。
-//! 设备侧输出（shell/logcat 回显、adb 协议行）原样透传，不参与翻译。
+//! Defaults to `en-US`; supports `en/en-US`, `zh-CN`, `fr/fr-FR`, `ru/ru-RU`, `es/es-ES`, `ar/ar-SA`.
+//! Priority: `--language <LANG>` (anywhere on the command line) > `ADB_LANG`. The system locale is intentionally ignored so output is English by default.
+//! Device-side output (shell/logcat echoes, ADB protocol lines) passes through untranslated.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -47,7 +47,7 @@ fn set(l: Lang) {
     CURRENT.store(l as usize, Ordering::SeqCst);
 }
 
-/// 提取 `--language/--lang`（任意位置），返回剩余参数。
+/// Extract `--language/--lang` (anywhere) and return the remaining arguments.
 pub fn extract_from_args(args: Vec<String>) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut i = 0;
@@ -83,9 +83,12 @@ pub fn extract_from_args(args: Vec<String>) -> Vec<String> {
     out
 }
 
-/// 环境回退：`ADB_LANG` > `LC_ALL` > `LANG`。
+/// Environment override: `ADB_LANG` only.
+///
+/// The tool defaults to English regardless of the system locale; users opt in
+/// to another language explicitly via `--language` or `ADB_LANG`.
 pub fn detect_env() {
-    for var in ["ADB_LANG", "LC_ALL", "LANG"] {
+    for var in ["ADB_LANG"] {
         if let Ok(v) = std::env::var(var) {
             let head = v.split(['.', '@']).next().unwrap_or("");
             if let Some(l) = parse(head) {
@@ -150,7 +153,7 @@ pub fn tr(key: &str, args: &[&str]) -> String {
     s
 }
 
-/// 当前语言下的完整帮助文本。
+/// Full help text in the active language.
 pub fn help() -> &'static str {
     match lang() {
         Lang::En => HELP_EN,

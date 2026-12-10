@@ -1,7 +1,7 @@
 //! `adb push [--sync] <local>... <remote>`
 //!
-//! 目录递归推送；`--sync` 时先对远端做 STAT，大小与 mtime 都一致的跳过
-//! （与官方 `adb push --sync` 的判据一致）。
+//! Recursive directory push; with `--sync`, STAT the remote first and skip entries whose size
+//! and mtime both match (the same rule as official `adb push --sync`).
 
 use std::path::Path;
 
@@ -13,7 +13,7 @@ use crate::protocol::sync::{
     DirEntry, FileStat, sync_list, sync_list_v2, sync_quit, sync_stat, sync_stat_v2,
 };
 
-/// 设备支持的 sync 扩展（来自 CNXN banner）。
+/// Sync extensions supported by the device (from the CNXN banner).
 #[derive(Clone, Copy, Default)]
 pub struct SyncCaps {
     pub stat_v2: bool,
@@ -42,7 +42,7 @@ impl SyncCaps {
         }
     }
 
-    /// 按设备能力列举目录：支持 `ls_v2` 走 `LS2`，否则回退 v1 `LIST`。
+    /// List a directory per device capability: use `LIS2` when `ls_v2` is supported, else v1 `LIST`.
     pub fn list<S: std::io::Read + std::io::Write + Unpin>(
         &self,
         stream: &mut S,
@@ -58,7 +58,7 @@ impl SyncCaps {
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PushOpts {
-    /// 只推有变化的文件（size + mtime 判据）。
+    /// Push only changed files (size + mtime rule).
     pub sync: bool,
 }
 
@@ -91,7 +91,7 @@ pub fn run(
             .unwrap_or_else(|| local.clone());
 
         if meta.is_dir() {
-            // 目录：内容倒进 remote（单源）或 remote/<目录名>（多源）。
+            // Directory: contents go into remote (single source) or remote/<dirname> (multiple sources).
             let dest = if locals.len() > 1 {
                 format!("{}/{}", remote.trim_end_matches('/'), name)
             } else {
@@ -137,7 +137,7 @@ pub fn run(
     Ok(())
 }
 
-/// 单文件推送；`--sync` 命中时跳过。
+/// Push a single file; skipped when `--sync` considers it unchanged.
 fn push_one<S: std::io::Read + std::io::Write + Unpin>(
     stream: &mut S,
     local: &Path,
@@ -159,8 +159,8 @@ fn push_one<S: std::io::Read + std::io::Write + Unpin>(
             return Ok(());
         }
     }
-    // 大文件走 sendrecv_v2（1 MiB 块），小文件仍用 v1：与官方实测行为一致，
-    // 也避免为每个小文件多花一次 setup 往返。
+    // Large files use sendrecv_v2 (1 MiB chunks); small files stay on v1, matching official behaviour
+    // and avoiding an extra setup round-trip per small file.
     if caps.sendrecv_v2 && local_meta.len() > 64 * 1024 {
         push_file_v2(stream, local, remote, |n| *total += n)
     } else {
@@ -185,9 +185,9 @@ fn push_recursive<S: std::io::Read + std::io::Write + Unpin>(
     total: &mut u64,
     skipped: &mut u64,
 ) -> Result<()> {
-    // 不单独为目录发 SEND：官方 adb 只按文件发送完整路径，由 adbd 的
-    // fixed_push_mkdir 自动创建父目录。发 `SEND dir/,16877` 在 API 30 的
-    // adbd 上会被当成普通文件 open()，回 FAIL "couldn't create file: Is a directory"。
+    // Do not send SEND for directories: official adb sends full file paths only, letting adbd's
+    // fixed_push_mkdir create parents. Sending `SEND dir/,16877` to an API 30
+    // adbd opens it as a regular file and answers FAIL "couldn't create file: Is a directory".
     let entries = std::fs::read_dir(local)?;
     for entry in entries {
         let entry = entry?;
@@ -221,7 +221,7 @@ fn push_recursive<S: std::io::Read + std::io::Write + Unpin>(
     Ok(())
 }
 
-/// 供 pull 复用的远端 stat 包装（保持错误信息一致）。
+/// Remote stat wrapper reused by pull (keeps error messages consistent).
 pub fn remote_stat<S: std::io::Read + std::io::Write + Unpin>(
     stream: &mut S,
     remote: &str,

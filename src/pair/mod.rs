@@ -1,9 +1,9 @@
-//! 无线调试配对（Android 11+ `adb pair`）。
+//! Wireless debugging pairing (Android 11+ `adb pair`).
 //!
-//! 协议分两层（见 AOSP `adb/pairing_connection/`）：
-//! 1. **TLS 1.3**：双方各用一次性自签证书，服务端不校验对端证书；
-//! 2. **SPAKE2 + AES-128-GCM**：密码是配对码，TLS 导出密钥（RFC 5705）
-//!    追加到密码后，抵御中间人。
+//! The protocol has two layers (see AOSP `adb/pairing_connection/`):
+//! 1. **TLS 1.3**: both sides use throwaway self-signed certificates; the server does not verify the peer;
+//! 2. **SPAKE2 + AES-128-GCM**: the password is the pairing code with the TLS exporter (RFC 5705)
+//!    appended, defeating man-in-the-middle attacks.
 
 pub mod packet;
 pub mod spake2;
@@ -23,33 +23,33 @@ use tls::TlsClient;
 
 /// `adb pair <host:port> <code>`。
 ///
-/// 成功后设备会保存我们的 ADB 公钥，随后 `connect` 不再需要授权弹窗。
+/// On success the device stores our ADB public key, so later `connect` calls need no prompt.
 pub fn run(host_port: &str, code: &str) -> Result<()> {
     if code.is_empty() {
-        crate::bail!("配对码不能为空");
+        crate::bail!("pairing code must not be empty");
     }
-    // 交给设备的是 adb-rs 的**长期**公钥（不是一次性 TLS 证书的公钥），
-    // 这样配对完成后 `connect` 能直接用同一把密钥通过认证。
+    // We hand the device adb-rs's **long-lived** public key (not the throwaway TLS key),
+    // so `connect` authenticates with the same key after pairing.
     let auth = AuthKey::load_or_generate(&crate::utils::adb_key_path())?;
 
-    // TLS 用一次性自签证书；服务端不校验它。
+    // TLS uses a throwaway self-signed certificate, which the server does not verify.
     let (cert_der, tls_key) = x509::self_signed("adb-rs-pair")?;
     let mut tls = TlsClient::connect(host_port, &cert_der, &tls_key)?;
 
-    // 通道绑定：把 TLS 导出的 64 字节追加到配对码后面作为 SPAKE2 密码。
+    // Channel binding: append the 64 TLS-exported bytes to the pairing code as the SPAKE2 password.
     let exporter = tls.export_keying_material(64);
     if std::env::var_os("ADB_RS_TLS_DEBUG").is_some() {
         let hex: String = exporter.iter().map(|b| format!("{b:02x}")).collect();
         eprintln!("[pair] exporter={hex}");
     }
-    // 密码 = 配对码 + TLS 通道绑定（RFC 5705 exporter，64 字节）。
-    // 这是 AOSP `PairingConnectionCtx::SetupTlsConnection` 的做法。
+    // Password = pairing code + TLS channel binding (RFC 5705 exporter, 64 bytes).
+    // This mirrors AOSP `PairingConnectionCtx::SetupTlsConnection`.
     let mut password = code.as_bytes().to_vec();
     password.extend_from_slice(&exporter);
 
     let spake = Spake2::new(Role::Client, &password);
 
-    // 交换 SPAKE2 消息（双方都是先写后读）。
+    // Exchange SPAKE2 messages (both sides write first, then read).
     tls.write_all(&encode_header(TYPE_SPAKE2_MSG, 32))?;
     tls.write_all(spake.msg())?;
 
@@ -57,28 +57,28 @@ pub fn run(host_port: &str, code: &str) -> Result<()> {
     tls.read_exact(&mut hdr)?;
     let (typ, len) = decode_header(&hdr)?;
     if typ != TYPE_SPAKE2_MSG || len != 32 {
-        crate::bail!("配对失败：期待 SPAKE2 消息，收到 type={typ} len={len}");
+        crate::bail!("pairing failed: expected SPAKE2 message, got type={typ} len={len}");
     }
     let mut their = [0u8; 32];
     tls.read_exact(&mut their)?;
     let key_material = spake
         .finish(&their)
-        .ok_or_else(|| crate::anyhow!("配对失败：对端 SPAKE2 消息非法"))?;
+        .ok_or_else(|| crate::anyhow!("pairing failed: invalid peer SPAKE2 message"))?;
 
     let mut cipher = PairingCipher::new(&key_material)?;
 
-    // 发送我们的公钥（ADB 公钥格式：base64 + user@host）。
+    // Send our public key (ADB key format: base64 + user@host).
     let info = build_peer_info(PEER_RSA_PUB_KEY, auth.public_key_string.as_bytes())?;
     let ct = cipher.encrypt(&info)?;
     tls.write_all(&encode_header(TYPE_PEER_INFO, ct.len()))?;
     tls.write_all(&ct)?;
 
-    // 读设备的 PeerInfo（含设备 GUID）。
+    // Read the device PeerInfo (includes the device GUID).
     tls.read_exact(&mut hdr)?;
     let (typ, len) = decode_header(&hdr)?;
     if typ != TYPE_PEER_INFO || len != PEER_INFO_SIZE + 16 {
         crate::bail!(
-            "配对失败：期待 PEER_INFO({})，收到 type={typ} len={len}",
+            "pairing failed: expected PEER_INFO({}), got type={typ} len={len}",
             PEER_INFO_SIZE + 16
         );
     }
@@ -86,7 +86,7 @@ pub fn run(host_port: &str, code: &str) -> Result<()> {
     tls.read_exact(&mut body)?;
     let plain = cipher
         .decrypt(&body)
-        .context("配对失败：设备回包无法解密")?;
+        .context("pairing failed: cannot decrypt the device response")?;
     let (_, guid) = parse_peer_info(&plain);
     tls.shutdown();
 

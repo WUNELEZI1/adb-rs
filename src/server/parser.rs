@@ -44,17 +44,17 @@ pub enum HostService {
     /// `host:forward:remove-all` — remove every forward.
     ForwardRemoveAll,
     GetState(String),
-    /// `host:device-features:<serial>` — 设备在 CNXN banner 里声明的特性。
+    /// `host:device-features:<serial>` -- features the device declared in its CNXN banner.
     DeviceFeatures(String),
-    /// `host:get-devpath:<serial>` — 传输路径（TCP 设备无路径，返回 unknown）。
+    /// `host:get-devpath:<serial>` -- transport path (TCP devices have none; returns unknown).
     GetDevPath(String),
-    /// `host:usb` — 让设备重启 adbd 并监听 USB。
+    /// `host:usb` -- make the device restart adbd and listen on USB.
     Usb,
-    /// `host:reconnect[:device|offline]` — 断开传输以触发重连。
+    /// `host:reconnect[:device|offline]` -- drop the transport to trigger a reconnect.
     Reconnect(String),
-    /// `host:attach` — 重新枚举并接管 USB 设备。
+    /// `host:attach` -- re-enumerate and attach a USB device.
     Attach,
-    /// `host:detach` — 释放当前 USB 设备。
+    /// `host:detach` -- release the current USB device.
     Detach,
     /// Identity probe: only `adb-rs` answers this. Lets the client confirm the
     /// daemon on port 5037 is ours and not a foreign `adb.exe`.
@@ -63,7 +63,7 @@ pub enum HostService {
 
 /// Parse a `host:` prefixed service string into a [`HostService`].
 pub fn parse_host(service: &str) -> Option<HostService> {
-    // 官方客户端用 `host-serial:<serial>:<service>`（连字符，不是 `host:serial:`）。
+    // The official client uses `host-serial:<serial>:<service>` (hyphen, not `host:serial:`).
     if let Some(rest) = service.strip_prefix("host-serial:") {
         return parse_serial_form(rest);
     }
@@ -120,11 +120,11 @@ pub fn parse_host(service: &str) -> Option<HostService> {
     })
 }
 
-/// 解析 `host-serial:<serial>:<service>` 的串号与服务部分。
+/// Split `host-serial:<serial>:<service>` into serial and service.
 ///
-/// TCP 设备的串号本身就是 `<ip>:<port>`，服务里也可能带 ':'（如
-/// `shell:echo a:b`），因此不能盲切：若前两段形如 `host:port`（第二段是
-/// 数字端口），就把它们整体当串号；否则在第一个 ':' 处切分。
+/// A TCP serial is itself `<ip>:<port>` and the service may also contain ':' (e.g.
+/// `shell:echo a:b`), so we cannot split blindly: if the first two segments look like `host:port`
+/// (second is numeric), treat them as the serial; otherwise split at the first ':'.
 fn parse_serial_form(rest: &str) -> Option<HostService> {
     let (serial, svc) = {
         let mut it = rest.splitn(3, ':');

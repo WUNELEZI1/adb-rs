@@ -23,8 +23,8 @@ pub(crate) fn sync_write<S: Write + Unpin>(
 ) -> Result<()> {
     let len = u32::try_from(data.len())
         .map_err(|_| crate::anyhow!("sync payload exceeds u32 length: {}", data.len()))?;
-    // 一次性写出：调用方按「一次 write = 一个 WRTE 帧」转发，拆分会产生
-    // 两个 4 字节的碎片帧（设备能容忍，但没有必要）。
+    // Single write: callers forward with "one write = one WRTE frame"; splitting would produce
+    // two fragmented 4-byte frames (tolerated by devices, but unnecessary).
     let mut buf = Vec::with_capacity(8 + data.len());
     buf.extend_from_slice(id);
     buf.extend_from_slice(&len.to_le_bytes());
@@ -94,7 +94,7 @@ pub struct DirEntry {
     pub mode: u32,
     pub size: u64,
     pub mtime: u64,
-    /// 以下字段仅 `ls_v2`（DENT2）提供；v1 保持默认 0。
+    /// These fields are only provided by `ls_v2` (DENT2); v1 leaves them at 0.
     pub uid: u32,
     pub gid: u32,
     pub nlink: u32,
@@ -109,7 +109,7 @@ impl DirEntry {
     pub fn is_file(&self) -> bool {
         self.mode & 0o170000 == 0o100000
     }
-    /// DENT2 自带 size/mtime/mode，可直接当作 stat 结果，省掉一次 STAT 往返。
+    /// DENT2 already carries size/mtime/mode, usable as a stat result and saving a STAT round-trip.
     pub fn as_stat(&self) -> FileStat {
         FileStat {
             mode: self.mode,
@@ -122,9 +122,9 @@ impl DirEntry {
 /// Stat a remote path. Returns mode/size/mtime.
 pub fn sync_stat<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<FileStat> {
     sync_write(stream, b"STAT", path.as_bytes())?;
-    // AOSP 的 `sync_stat_v1` 是定长结构 {id, mode, size, mtime}，**没有**
-    // length 字段（见 file_sync_protocol.h）。若按 id+len+body 解析，会把
-    // mode（如 0x81b6 = 33206）当成 body 长度，然后一直等几万字节。
+    // AOSP's `sync_stat_v1` is a fixed struct {id, mode, size, mtime} with **no**
+    // length field (see file_sync_protocol.h). Parsing it as id+len+body would read
+    // mode (e.g. 0x81b6 = 33206) as the body length and wait for tens of KB.
     let mut id = [0u8; 4];
     stream.read_exact(&mut id)?;
     match &id {
@@ -142,9 +142,9 @@ pub fn sync_stat<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<
     }
 }
 
-/// `stat_v2`（`STA2`）：72 字节定长结构，含 size/mtime/mode。
+/// `stat_v2` (`STA2`): fixed 72-byte structure with size/mtime/mode.
 ///
-/// 相对 v1 的好处是能拿到 64 位 size 与完整错误码，且 adbd 支持时只花一次往返。
+/// Compared with v1 it yields a 64-bit size and a full error code in a single round-trip.
 pub fn sync_stat_v2<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<FileStat> {
     sync_write(stream, b"STA2", path.as_bytes())?;
     let mut id = [0u8; 4];
@@ -159,7 +159,7 @@ pub fn sync_stat_v2<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Resu
         bail!("sync_stat_v2: unexpected id {id:?}");
     }
     // error(4) dev(8) ino(8) mode(4) nlink(4) uid(4) gid(4) size(8) atime(8)
-    // mtime(8) ctime(8) —— id 之后的 68 字节。
+    // mtime(8) ctime(8) -- 68 bytes after the id.
     let body = sync_read_exact(stream, 68)?;
     let u32le = |o: usize| u32::from_le_bytes(body[o..o + 4].try_into().unwrap());
     let u64le = |o: usize| u64::from_le_bytes(body[o..o + 8].try_into().unwrap());
@@ -183,8 +183,8 @@ pub fn sync_list<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<
         let mut id = [0u8; 4];
         stream.read_exact(&mut id)?;
         match &id {
-            // `sync_dent_v1` 的定长头是 20 字节，DONE 用同一结构补零，
-            // 因此这里也要把剩余 16 字节读完，否则后续帧会错位。
+            // `sync_dent_v1` has a 20-byte fixed header and DONE zero-fills the same struct,
+            // so the remaining 16 bytes must be consumed or later frames desynchronise.
             b"DONE" => {
                 let _ = sync_read_exact(stream, 16)?;
                 break;
@@ -196,8 +196,8 @@ pub fn sync_list<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<
                 let mut body = Vec::with_capacity(16 + name_len);
                 body.extend_from_slice(&hdr);
                 body.extend_from_slice(&name);
-                // 保留 "." 与 ".."：官方 `adb ls` 会列出它们；递归调用方
-                // 自己负责跳过，避免无限递归。
+                // Keep "." and "..": official `adb ls` lists them; recursive callers
+                // are responsible for skipping them to avoid infinite recursion.
                 out.push(parse_dent(&body)?);
             }
             b"FAIL" => {
@@ -212,10 +212,10 @@ pub fn sync_list<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<
     Ok(out)
 }
 
-/// `ls_v2` 列表（`LIS2`/`DNT2`）：AOSP `sync_dent_v2` 是 id 之后的 **72 字节**
-/// 定长头（error4 dev8 ino8 mode4 nlink4 uid4 gid4 size8 atime8 mtime8 ctime8
-/// namelen4）+ namelen 字节名字；`DONE` 用同一结构补零。与 v1 的 20 字节
-/// DENT 不同，读错长度会导致后续帧错位。
+/// `ls_v2` listing (`LIS2`/`DNT2`): AOSP `sync_dent_v2` is a **72-byte** fixed header
+/// after the id (error4 dev8 ino8 mode4 nlink4 uid4 gid4 size8 atime8 mtime8 ctime8
+/// namelen4) followed by the name; `DONE` zero-fills the same struct. Unlike v1's 20-byte
+/// DENT, a wrong length desynchronises subsequent frames.
 pub fn sync_list_v2<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Result<Vec<DirEntry>> {
     sync_write(stream, b"LIS2", path.as_bytes())?;
     let mut out = Vec::new();
@@ -224,7 +224,7 @@ pub fn sync_list_v2<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Resu
         stream.read_exact(&mut id)?;
         match &id {
             b"DONE" => {
-                // DENT2 的 DONE 是 sync_dent_v2 全零结构：id 之后 72 字节。
+                // DENT2's DONE is a zeroed sync_dent_v2: 72 bytes after the id.
                 let _ = sync_read_exact(stream, 72)?;
                 break;
             }

@@ -1,67 +1,67 @@
-//! 自写的 Win32 FFI 绑定（零第三方依赖）。
+//! Hand-written Win32 FFI bindings (zero third-party dependencies).
 //!
-//! 只声明 adb 实际调用的系统 API：SetupAPI 设备枚举、WinUSB 传输、kernel32
-//! 文件/IO 原语。**不依赖任何第三方 crate**，仅由 `extern "system"`
-//! 声明、常量与结构体组成——这些声明本身来自 Windows SDK 头文件，没有运行时代码。
+//! Declares only the system APIs adb actually calls: SetupAPI enumeration, WinUSB transfers and
+//! kernel32 file/IO primitives. **No third-party crate** is used; everything is `extern "system"`
+//! declarations, constants and structs derived from the Windows SDK headers, with no runtime code.
 //!
-//! 布局约定（与 SDK 一致，务必保持）：
+//! Layout rules (must match the SDK):
 //! - `SP_DEVICE_INTERFACE_DATA` / `SP_DEVICE_INTERFACE_DETAIL_DATA_W` / `SP_DEVINFO_DATA`
-//!   在 x86 上为 `packed(1)`，在 x64 上为默认对齐（这是 Windows 头文件的真实差异，
-//!   `SP_DEVICE_INTERFACE_DETAIL_DATA_W` 的 `cbSize` 因此是 x86=6、x64=8）。
-//! - `USB_*` 描述符结构来自 `usbioctl.h`，均为 `packed(1)`。
-//! - `WINUSB_PIPE_INFORMATION`、`USB_INTERFACE_DESCRIPTOR` 为默认对齐。
+//!   is `packed(1)` on x86 and default-aligned on x64 (a real difference in the Windows headers;
+//!   hence `SP_DEVICE_INTERFACE_DETAIL_DATA_W` has `cbSize` 6 on x86 and 8 on x64).
+//! - `USB_*` descriptor structs come from `usbioctl.h` and are all `packed(1)`.
+//! - `WINUSB_PIPE_INFORMATION` and `USB_INTERFACE_DESCRIPTOR` use default alignment.
 
 #![allow(
     non_snake_case,
     non_camel_case_types,
     non_upper_case_globals,
     dead_code,
-    // 保持与 Windows SDK 完全一致的命名，便于逐行对照头文件。
+    // Names match the Windows SDK exactly for line-by-line comparison with the headers.
     clippy::upper_case_acronyms
 )]
 
 use core::ffi::c_void;
 
-// ==================== 基础类型 ====================
+// ==================== basic types ====================
 
-/// Win32 `BOOL`（4 字节，非 Rust `bool`）。
+/// Win32 `BOOL` (4 bytes, not Rust `bool`).
 pub type BOOL = i32;
-/// 内核对象句柄（不透明指针）。
+/// Kernel object handle (opaque pointer).
 pub type HANDLE = *mut c_void;
-/// SetupAPI 设备信息集句柄（x86/x64 均为指针宽度，SDK 中定义为 `HANDLE`，此处按其
-/// 在 ABI 上的整型宽度声明，便于与 `-1` 比较）。
+/// SetupAPI device information set handle (pointer-sized on x86/x64; the SDK defines it as `HANDLE`,
+/// declared here at its ABI integer width for comparison with `-1`).
 pub type HDEVINFO = isize;
-/// 配置管理器返回值（`CR_SUCCESS == 0`）。
+/// Configuration Manager return value (`CR_SUCCESS == 0`).
 pub type CONFIGRET = u32;
-/// 设备属性类型（`DEVPROP_TYPE_*`）。
+/// Device property type (`DEVPROP_TYPE_*`).
 pub type DEVPROPTYPE = u32;
-/// WinUSB 接口句柄。
+/// WinUSB interface handle.
 pub type WINUSB_INTERFACE_HANDLE = *mut c_void;
-/// WinUSB 管道策略编号。
+/// WinUSB pipe policy id.
 pub type WINUSB_PIPE_POLICY = u32;
-/// USB 管道类型（`UsbdPipeTypeBulk == 2` 等）。
+/// USB pipe type (`UsbdPipeTypeBulk == 2`, etc.).
 pub type USBD_PIPE_TYPE = i32;
-/// USB 连接状态。
+/// USB connection status.
 pub type USB_CONNECTION_STATUS = i32;
 
 pub const TRUE: BOOL = 1;
 pub const FALSE: BOOL = 0;
 
-/// 设备访问权限。
+/// Device access rights.
 pub const GENERIC_READ: u32 = 0x8000_0000;
 pub const GENERIC_WRITE: u32 = 0x4000_0000;
-/// 文件共享模式。
+/// File sharing mode.
 pub const FILE_SHARE_READ: u32 = 0x0000_0001;
 pub const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-/// 仅打开已存在的文件/设备。
+/// Open only an existing file/device.
 pub const OPEN_EXISTING: u32 = 3;
-/// 重叠（异步）IO 标志。
+/// Overlapped (asynchronous) IO flag.
 pub const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 
-/// 无效句柄值 `(HANDLE)-1`。
+/// Invalid handle value `(HANDLE)-1`.
 pub const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
 
-// ==================== GUID / 设备属性键 ====================
+// ==================== GUIDs / device property keys ====================
 
 /// Win32 `GUID`。
 #[repr(C)]
@@ -73,7 +73,7 @@ pub struct GUID {
     pub data4: [u8; 8],
 }
 
-/// 设备属性键（`DEVPKEY_*`）。
+/// Device property key (`DEVPKEY_*`).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct DEVPROPKEY {
@@ -81,7 +81,7 @@ pub struct DEVPROPKEY {
     pub pid: u32,
 }
 
-/// `GUID_DEVINTERFACE_USB_DEVICE` —— 所有 USB 设备接口（含复合设备 `MI_xx` 子接口）都注册于此。
+/// `GUID_DEVINTERFACE_USB_DEVICE` -- every USB device interface (including `MI_xx` children) registers here.
 pub const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID {
     data1: 0xA5DC_BF10,
     data2: 0x6530,
@@ -89,7 +89,7 @@ pub const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID {
     data4: [0x90, 0x1F, 0x00, 0xC0, 0x4F, 0xB9, 0x51, 0xED],
 };
 
-/// `GUID_DEVINTERFACE_USB_HUB` —— 用于打开父 hub 查询端点与字符串描述符。
+/// `GUID_DEVINTERFACE_USB_HUB` -- used to open the parent hub for endpoint and string descriptors.
 pub const GUID_DEVINTERFACE_USB_HUB: GUID = GUID {
     data1: 0xF18A_0E88,
     data2: 0xC30C,
@@ -99,12 +99,12 @@ pub const GUID_DEVINTERFACE_USB_HUB: GUID = GUID {
 
 // ==================== SetupAPI ====================
 
-/// `SetupDiGetClassDevs` 标志：仅返回当前存在的设备。
+/// `SetupDiGetClassDevs` flag: return only devices currently present.
 pub const DIGCF_PRESENT: u32 = 0x0000_0002;
-/// `SetupDiGetClassDevs` 标志：枚举设备接口（必须与接口类 GUID 配合）。
+/// `SetupDiGetClassDevs` flag: enumerate device interfaces (requires an interface class GUID).
 pub const DIGCF_DEVICEINTERFACE: u32 = 0x0000_0010;
 
-// x86 上 SetupAPI 的这几个结构是 1 字节紧凑排列；x64 上为默认对齐。
+// These SetupAPI structs are 1-byte packed on x86 and default-aligned on x64.
 #[cfg_attr(target_arch = "x86", repr(C, packed(1)))]
 #[cfg_attr(not(target_arch = "x86"), repr(C))]
 #[derive(Clone, Copy, Default)]
@@ -125,7 +125,7 @@ pub struct SP_DEVICE_INTERFACE_DETAIL_DATA_W {
 
 impl Default for SP_DEVICE_INTERFACE_DETAIL_DATA_W {
     fn default() -> Self {
-        // SAFETY: 全零对该 POD 结构合法。
+        // SAFETY: all-zero is valid for this POD struct.
         unsafe { core::mem::zeroed() }
     }
 }
@@ -142,7 +142,7 @@ pub struct SP_DEVINFO_DATA {
 
 // ==================== WinUSB ====================
 
-/// WinUSB 管道信息。
+/// WinUSB pipe information.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct WINUSB_PIPE_INFORMATION {
@@ -152,7 +152,7 @@ pub struct WINUSB_PIPE_INFORMATION {
     pub Interval: u8,
 }
 
-/// WinUSB 交替接口设置描述符。
+/// WinUSB alternate interface setting descriptor.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct USB_INTERFACE_DESCRIPTOR {
@@ -167,7 +167,7 @@ pub struct USB_INTERFACE_DESCRIPTOR {
     pub iInterface: u8,
 }
 
-// ==================== USB 描述符 / IOCTL ====================
+// ==================== USB descriptors / IOCTL ====================
 
 pub const USB_DEVICE_DESCRIPTOR_TYPE: u32 = 1;
 pub const USB_CONFIGURATION_DESCRIPTOR_TYPE: u32 = 2;
@@ -236,12 +236,12 @@ pub struct USB_NODE_CONNECTION_INFORMATION_EX {
 
 impl Default for USB_NODE_CONNECTION_INFORMATION_EX {
     fn default() -> Self {
-        // SAFETY: 全零对该 POD 结构合法。
+        // SAFETY: all-zero is valid for this POD struct.
         unsafe { core::mem::zeroed() }
     }
 }
 
-/// 控制传输的 setup 包。
+/// Setup packet for control transfers.
 #[repr(C, packed(1))]
 #[derive(Clone, Copy, Default)]
 pub struct USB_DESCRIPTOR_REQUEST_0 {
@@ -252,7 +252,7 @@ pub struct USB_DESCRIPTOR_REQUEST_0 {
     pub wLength: u16,
 }
 
-/// `IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION` 的输入缓冲头。
+/// Input buffer header for `IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION`.
 #[repr(C, packed(1))]
 #[derive(Clone, Copy)]
 pub struct USB_DESCRIPTOR_REQUEST {
@@ -263,7 +263,7 @@ pub struct USB_DESCRIPTOR_REQUEST {
 
 impl Default for USB_DESCRIPTOR_REQUEST {
     fn default() -> Self {
-        // SAFETY: 全零对该 POD 结构合法。
+        // SAFETY: all-zero is valid for this POD struct.
         unsafe { core::mem::zeroed() }
     }
 }
@@ -278,14 +278,14 @@ pub struct USB_STRING_DESCRIPTOR {
 
 impl Default for USB_STRING_DESCRIPTOR {
     fn default() -> Self {
-        // SAFETY: 全零对该 POD 结构合法。
+        // SAFETY: all-zero is valid for this POD struct.
         unsafe { core::mem::zeroed() }
     }
 }
 
-// ==================== IO 原语结构 ====================
+// ==================== IO primitive structs ====================
 
-/// 重叠 IO 结构（本项目只传空指针，保留完整布局以便将来使用异步 IO）。
+/// Overlapped IO struct (only null pointers are passed today; the layout is kept for future async IO).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct OVERLAPPED {
@@ -309,11 +309,11 @@ pub struct OVERLAPPED_0_0 {
     pub OffsetHigh: u32,
 }
 
-// ==================== 导入函数 ====================
+// ==================== imported functions ====================
 
 #[link(name = "setupapi")]
 unsafe extern "system" {
-    /// 获取指定接口类的设备信息集。
+    /// Get a device information set for an interface class.
     pub fn SetupDiGetClassDevsW(
         classguid: *const GUID,
         enumerator: *const u16,
@@ -321,7 +321,7 @@ unsafe extern "system" {
         flags: u32,
     ) -> HDEVINFO;
 
-    /// 按索引枚举接口。
+    /// Enumerate interfaces by index.
     pub fn SetupDiEnumDeviceInterfaces(
         deviceinfoset: HDEVINFO,
         deviceinfodata: *const SP_DEVINFO_DATA,
@@ -330,7 +330,7 @@ unsafe extern "system" {
         deviceinterfacedata: *mut SP_DEVICE_INTERFACE_DATA,
     ) -> BOOL;
 
-    /// 取接口详情（设备路径），可同时回填 `SP_DEVINFO_DATA`。
+    /// Get interface details (device path) and optionally fill `SP_DEVINFO_DATA`.
     pub fn SetupDiGetDeviceInterfaceDetailW(
         deviceinfoset: HDEVINFO,
         deviceinterfacedata: *const SP_DEVICE_INTERFACE_DATA,
@@ -340,16 +340,16 @@ unsafe extern "system" {
         deviceinfodata: *mut SP_DEVINFO_DATA,
     ) -> BOOL;
 
-    /// 销毁设备信息集。
+    /// Destroy a device information set.
     pub fn SetupDiDestroyDeviceInfoList(deviceinfoset: HDEVINFO) -> BOOL;
 }
 
 #[link(name = "cfgmgr32")]
 unsafe extern "system" {
-    /// 取父设备节点。
+    /// Get the parent device node.
     pub fn CM_Get_Parent(pdndevinst: *mut u32, dndevinst: u32, ulflags: u32) -> CONFIGRET;
 
-    /// 读设备节点属性（用于 `DEVPKEY_Device_SerialNumber`）。
+    /// Read a device node property (used for `DEVPKEY_Device_SerialNumber`).
     pub fn CM_Get_DevNode_PropertyW(
         dndevinst: u32,
         propertykey: *const DEVPROPKEY,
@@ -362,23 +362,23 @@ unsafe extern "system" {
 
 #[link(name = "winusb")]
 unsafe extern "system" {
-    /// 由设备句柄创建 WinUSB 接口句柄。
+    /// Create a WinUSB interface handle from a device handle.
     pub fn WinUsb_Initialize(
         devicehandle: HANDLE,
         interfacehandle: *mut WINUSB_INTERFACE_HANDLE,
     ) -> BOOL;
 
-    /// 释放 WinUSB 接口句柄。
+    /// Release a WinUSB interface handle.
     pub fn WinUsb_Free(interfacehandle: WINUSB_INTERFACE_HANDLE) -> BOOL;
 
-    /// 查询（交替）接口设置。
+    /// Query (alternate) interface settings.
     pub fn WinUsb_QueryInterfaceSettings(
         interfacehandle: WINUSB_INTERFACE_HANDLE,
         alternateinterfacenumber: u8,
         usbaltinterfacedescriptor: *mut USB_INTERFACE_DESCRIPTOR,
     ) -> BOOL;
 
-    /// 按索引查询管道。
+    /// Query a pipe by index.
     pub fn WinUsb_QueryPipe(
         interfacehandle: WINUSB_INTERFACE_HANDLE,
         alternateinterfacenumber: u8,
@@ -386,7 +386,7 @@ unsafe extern "system" {
         pipeinformation: *mut WINUSB_PIPE_INFORMATION,
     ) -> BOOL;
 
-    /// 写批量管道。
+    /// Write to a bulk pipe.
     pub fn WinUsb_WritePipe(
         interfacehandle: WINUSB_INTERFACE_HANDLE,
         pipeid: u8,
@@ -396,7 +396,7 @@ unsafe extern "system" {
         overlapped: *const OVERLAPPED,
     ) -> BOOL;
 
-    /// 读批量管道。
+    /// Read from a bulk pipe.
     pub fn WinUsb_ReadPipe(
         interfacehandle: WINUSB_INTERFACE_HANDLE,
         pipeid: u8,
@@ -406,7 +406,7 @@ unsafe extern "system" {
         overlapped: *const OVERLAPPED,
     ) -> BOOL;
 
-    /// 设置管道策略（如 `PIPE_TRANSFER_TIMEOUT`）。
+    /// Set a pipe policy (e.g. `PIPE_TRANSFER_TIMEOUT`).
     pub fn WinUsb_SetPipePolicy(
         interfacehandle: WINUSB_INTERFACE_HANDLE,
         pipeid: u8,
@@ -415,13 +415,13 @@ unsafe extern "system" {
         value: *const c_void,
     ) -> BOOL;
 
-    /// 中止指定管道上的未完成传输（断开连接时调用，避免驱动挂住）。
+    /// Abort pending transfers on a pipe (called on disconnect to avoid a stuck driver).
     pub fn WinUsb_AbortPipe(interfacehandle: WINUSB_INTERFACE_HANDLE, pipeid: u8) -> BOOL;
 
-    /// 复位管道（清除 STALL / halt 状态）。
+    /// Reset a pipe (clear STALL/halt state).
     pub fn WinUsb_ResetPipe(interfacehandle: WINUSB_INTERFACE_HANDLE, pipeid: u8) -> BOOL;
 
-    /// 打开复合设备的关联接口（`MI_xx`）。
+    /// Open an associated interface of a composite device (`MI_xx`).
     pub fn WinUsb_GetAssociatedInterface(
         interfacehandle: WINUSB_INTERFACE_HANDLE,
         associatedinterfaceindex: u8,
@@ -431,7 +431,7 @@ unsafe extern "system" {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    /// 打开文件/设备。
+    /// Open a file/device.
     pub fn CreateFileW(
         lpfilename: *const u16,
         dwdesiredaccess: u32,
@@ -442,7 +442,7 @@ unsafe extern "system" {
         htemplatefile: HANDLE,
     ) -> HANDLE;
 
-    /// 同步读。
+    /// Synchronous read.
     pub fn ReadFile(
         hfile: HANDLE,
         lpbuffer: *mut u8,
@@ -451,7 +451,7 @@ unsafe extern "system" {
         lpoverlapped: *mut OVERLAPPED,
     ) -> BOOL;
 
-    /// 同步写。
+    /// Synchronous write.
     pub fn WriteFile(
         hfile: HANDLE,
         lpbuffer: *const u8,
@@ -460,7 +460,7 @@ unsafe extern "system" {
         lpoverlapped: *mut OVERLAPPED,
     ) -> BOOL;
 
-    /// 设备 IO 控制。
+    /// Device IO control.
     pub fn DeviceIoControl(
         hdevice: HANDLE,
         dwiocontrolcode: u32,
@@ -472,22 +472,22 @@ unsafe extern "system" {
         lpoverlapped: *mut OVERLAPPED,
     ) -> BOOL;
 
-    /// 关闭句柄。
+    /// Close a handle.
     pub fn CloseHandle(hobject: HANDLE) -> BOOL;
 
-    /// 取当前线程最近一次错误码。
+    /// Get the calling thread's last error code.
     pub fn GetLastError() -> u32;
 }
 
-// ==================== 布局断言 ====================
+// ==================== layout assertions ====================
 //
-// FFI 结构体的字段顺序/对齐一旦与 SDK 不符，会出现「参数被截断、返回值错位」这类
-// 难以定位的运行期故障。这里在编译期把关键尺寸钉死：任何平台/改动导致的布局漂移
-// 都会直接变成编译错误。
+// If an FFI struct's field order/alignment diverges from the SDK, failures such as truncated
+// arguments or misplaced return values are hard to diagnose. Key sizes are pinned at compile
+// time here, so any layout drift becomes a compile error.
 const _: () = {
     use core::mem::size_of;
 
-    // 通用
+    // common
     assert!(size_of::<GUID>() == 16);
     assert!(size_of::<DEVPROPKEY>() == 20);
     assert!(size_of::<USB_DEVICE_DESCRIPTOR>() == 18);
@@ -500,12 +500,12 @@ const _: () = {
     assert!(size_of::<WINUSB_PIPE_INFORMATION>() == 12);
     assert!(size_of::<USB_INTERFACE_DESCRIPTOR>() == 9);
 
-    // SetupAPI：x86 为 packed(1)，x64 为默认对齐（这也是 cbSize 的取值来源）
+    // SetupAPI: packed(1) on x86, default alignment on x64 (which also determines cbSize)
     #[cfg(target_arch = "x86")]
     {
         assert!(size_of::<SP_DEVICE_INTERFACE_DATA>() == 28);
         assert!(size_of::<SP_DEVINFO_DATA>() == 28);
-        // SDK 在 x86 上正是 6（4 字节 cbSize + 2 字节首字符，packed）
+        // The SDK gives 6 on x86 (4-byte cbSize + 2 bytes of first char, packed)
         assert!(size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() == 6);
         assert!(size_of::<OVERLAPPED>() == 20);
     }
@@ -513,7 +513,7 @@ const _: () = {
     {
         assert!(size_of::<SP_DEVICE_INTERFACE_DATA>() == 32);
         assert!(size_of::<SP_DEVINFO_DATA>() == 32);
-        // x64 上因 4 字节对齐补齐为 8，官方实现也以 8 作为 cbSize
+        // on x64 it pads to 8 with 4-byte alignment, and official code passes 8 as cbSize
         assert!(size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() == 8);
         assert!(size_of::<OVERLAPPED>() == 32);
     }
@@ -524,7 +524,7 @@ mod tests {
     use super::*;
     use core::mem::{align_of, offset_of, size_of};
 
-    /// 指针宽度决定 SDK 结构是 packed(1) 还是默认对齐，测试按位宽分支。
+    /// Pointer width decides packed(1) vs default alignment; tests branch on it.
     const X64: bool = cfg!(target_pointer_width = "64");
 
     #[test]
@@ -570,7 +570,7 @@ mod tests {
     fn fixed_layout_unaffected_by_pointer_width() {
         assert_eq!(size_of::<GUID>(), 16);
         assert_eq!(align_of::<GUID>(), 4);
-        assert_eq!(size_of::<DEVPROPKEY>(), 20); // 16 + 4，无尾部填充
+        assert_eq!(size_of::<DEVPROPKEY>(), 20); // 16 + 4, no trailing padding
         assert_eq!(size_of::<USB_DEVICE_DESCRIPTOR>(), 18);
         assert_eq!(size_of::<USB_ENDPOINT_DESCRIPTOR>(), 7);
         assert_eq!(size_of::<USB_PIPE_INFO>(), 11);
@@ -581,9 +581,9 @@ mod tests {
         assert_eq!(size_of::<WINUSB_PIPE_INFORMATION>(), 12);
     }
 
-    /// 这个结构的尺寸直接决定传给 `SetupDiGetDeviceInterfaceDetailW` 的 `cbSize`：
-    /// x86 = 6（4 字节 cbSize + 2 字节首字符，packed），x64 = 8（补齐到 4 字节对齐）。
-    /// 传错会得到 `ERROR_INVALID_USER_BUFFER`，是 SetupAPI 最常见的失败原因。
+    /// This struct's size directly determines the `cbSize` passed to `SetupDiGetDeviceInterfaceDetailW`:
+    /// 6 on x86 (4-byte cbSize + 2 bytes of first char, packed) and 8 on x64 (padded to 4-byte alignment).
+    /// A wrong value yields `ERROR_INVALID_USER_BUFFER`, the most common SetupAPI failure.
     #[test]
     fn detail_data_cbsize_is_6_on_x86_and_8_on_x64() {
         let expect = if X64 { 8 } else { 6 };
@@ -600,21 +600,21 @@ mod tests {
         assert_eq!(offset_of!(SP_DEVINFO_DATA, Reserved), 24);
 
         if X64 {
-            // Windows x64：Reserved(ULONG_PTR) 8 字节对齐，结构 32 字节
+            // Windows x64: Reserved(ULONG_PTR) is 8-byte aligned; struct is 32 bytes
             assert_eq!(size_of::<SP_DEVICE_INTERFACE_DATA>(), 32);
             assert_eq!(size_of::<SP_DEVINFO_DATA>(), 32);
             assert_eq!(size_of::<OVERLAPPED>(), 32);
         } else {
-            // Windows x86：SDK 用 1 字节紧凑排列，结构 28 字节
+            // Windows x86: the SDK uses 1-byte packing; struct is 28 bytes
             assert_eq!(size_of::<SP_DEVICE_INTERFACE_DATA>(), 28);
             assert_eq!(size_of::<SP_DEVINFO_DATA>(), 28);
             assert_eq!(size_of::<OVERLAPPED>(), 20);
         }
     }
 
-    /// `USB_NODE_CONNECTION_INFORMATION_EX` 是 packed(1)，字段偏移必须逐字节吻合；
-    /// 若退化为默认对齐，`NumberOfOpenPipes`/`ConnectionStatus` 会整体错位，
-    /// 导致 hub 端口扫描永远匹配不到设备。
+    /// `USB_NODE_CONNECTION_INFORMATION_EX` is packed(1) and field offsets must match byte for byte;
+    /// with default alignment `NumberOfOpenPipes`/`ConnectionStatus` shift and
+    /// hub port scanning never matches a device.
     #[test]
     fn usb_node_connection_info_ex_field_offsets() {
         use USB_NODE_CONNECTION_INFORMATION_EX as T;
@@ -629,8 +629,8 @@ mod tests {
         assert_eq!(size_of::<T>(), 46);
     }
 
-    /// 真正调用一次 SetupAPI：验证声明可链接、参数 ABI 正确、返回后可安全销毁。
-    /// 无 USB 设备时应返回 INVALID_HANDLE_VALUE 或空设备集，但**不能崩溃**。
+    /// Actually call SetupAPI once: verifies linkability, ABI correctness and safe destruction.
+    /// With no USB devices it must return INVALID_HANDLE_VALUE or an empty set, but **must not crash**.
     #[test]
     fn setupapi_enumeration_smoke() {
         let dev_info = unsafe {
@@ -644,11 +644,11 @@ mod tests {
         assert_eq!(size_of::<HDEVINFO>(), size_of::<usize>());
 
         if dev_info == -1 {
-            // 无该接口类（或权限不足）：合法返回，错误码应非 0。
+            // No such interface class (or insufficient rights): a legal return, error code should be non-zero.
             assert_ne!(unsafe { GetLastError() }, 0);
             return;
         }
-        // 枚举到多少算多少，关键是不越界、不崩。
+        // Enumerate as many as there are; the point is no out-of-bounds access and no crash.
         let mut index = 0u32;
         loop {
             let mut data: SP_DEVICE_INTERFACE_DATA = unsafe { core::mem::zeroed() };
@@ -665,11 +665,11 @@ mod tests {
             if ok == 0 {
                 break;
             }
-            // x86 下该结构是 packed(1)，先按值复制再比较，避免对字段取未对齐引用。
+            // On x86 this struct is packed(1); copy by value before comparing to avoid unaligned field refs.
             let guid = data.InterfaceClassGuid;
             assert_eq!(guid, GUID_DEVINTERFACE_USB_DEVICE);
             index += 1;
-            assert!(index < 4096, "枚举索引异常增长");
+            assert!(index < 4096, "enumeration index grew unexpectedly");
         }
         unsafe { SetupDiDestroyDeviceInfoList(dev_info) };
     }

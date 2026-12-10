@@ -36,19 +36,19 @@ pub fn run(client: &mut AdbClient, serial: Option<&str>, args: &ReverseArgs) -> 
     client.transport(&serial)?;
     let service = match args {
         ReverseArgs::List => "reverse:list-forward".to_string(),
-        // 官方用 `killforward:<spec>`（`remove-forward:` 会被 adbd 拒绝）。
+        // Official adb uses `killforward:<spec>` (`remove-forward:` is rejected by adbd).
         ReverseArgs::Remove(local) => format!("reverse:killforward:{local}"),
-        // 官方 adb 用的是 `killforward-all`（`remove-forward-all` 被 adbd
-        // 回 FAIL "not a reverse forwarding command"，真机实测）。
+        // Official adb uses `killforward-all` (`remove-forward-all` is answered
+        // with FAIL "not a reverse forwarding command"; verified on a real device).
         ReverseArgs::RemoveAll => "reverse:killforward-all".to_string(),
         ReverseArgs::Forward {
             local,
             remote,
             no_rebind,
         } => {
-            // AOSP 的格式是 `reverse:[norebind:]forward:<device>;<host>`：
-            // 缺少 `forward:` 前缀时 adbd 直接回 FAIL "not a reverse
-            // forwarding command"（真机实测）。
+            // AOSP's format is `reverse:[norebind:]forward:<device>;<host>`:
+            // without the `forward:` prefix adbd answers FAIL "not a reverse
+            // forwarding command" (verified on a real device).
             if *no_rebind {
                 format!("reverse:norebind:forward:{local};{remote}")
             } else {
@@ -58,14 +58,14 @@ pub fn run(client: &mut AdbClient, serial: Option<&str>, args: &ReverseArgs) -> 
     };
     client.open_device_service(&service)?;
     let mut stream = client.take_stream();
-    // 设备对 OPEN 的回复是 `OKAY`/`FAIL` + 4 位十六进制长度 + 负载。
-    // 必须先消费掉，否则会把 "OKAY00048000" 当成业务输出打印（真机实测）。
+    // The device replies to OPEN with `OKAY`/`FAIL` + 4-hex length + payload.
+    // It must be consumed first or "OKAY00048000" is printed as payload (verified on a real device).
     let status = crate::client::read_stream_status(&mut stream)?;
     let mut buf = [0u8; 4096];
     match args {
         // Long-lived tunnel: stream device bytes until the link closes.
         ReverseArgs::Forward { .. } => {
-            // 官方 `adb reverse tcp:8000 tcp:8000` 会先打印设备端端口。
+            // Official `adb reverse tcp:8000 tcp:8000` prints the device-side port first.
             let shown = String::from_utf8_lossy(&status);
             println!("{}", shown.trim_end_matches('\n'));
             let _ = std::io::stdout().flush();
@@ -79,7 +79,7 @@ pub fn run(client: &mut AdbClient, serial: Option<&str>, args: &ReverseArgs) -> 
                 }
             }
         }
-        // Query/remove: 状态负载即结果（create 为端口号，list 为条目）。
+        // Query/remove: the status payload is the result (port for create, entries for list).
         _ => {
             let shown = String::from_utf8_lossy(&status);
             println!("{}", shown.trim_end_matches('\n'));

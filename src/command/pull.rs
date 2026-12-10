@@ -1,6 +1,6 @@
 //! `adb pull [-a] <remote>... <local>`
 //!
-//! 目录递归拉取；`-a` 把远端文件的 mtime 写回本地（官方 `adb pull -a`）。
+//! Recursive directory pull; `-a` writes the remote mtime back locally (official `adb pull -a`).
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -14,7 +14,7 @@ use crate::protocol::sync::{FileStat, sync_quit};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PullOpts {
-    /// `-a`：保留文件时间戳。
+    /// `-a`: preserve file timestamps.
     pub preserve_times: bool,
 }
 
@@ -76,8 +76,8 @@ fn pull_recursive<S: std::io::Read + std::io::Write + Unpin>(
         for entry in entries.iter().filter(|e| e.name != "." && e.name != "..") {
             let child_remote = format!("{}/{}", remote.trim_end_matches('/'), entry.name);
             let child_local = local.join(&entry.name);
-            // ls_v2 的 DENT2 自带 mode/size/mtime，直接复用省掉一次 STAT 往返；
-            // v1 的 DENT 无 size/mtime，仍需单独 STAT。
+            // DENT2 from ls_v2 already carries mode/size/mtime, saving one STAT round-trip;
+            // v1 DENT has no size/mtime, so a separate STAT is still required.
             let child_stat = if caps.ls_v2 {
                 entry.as_stat()
             } else {
@@ -111,8 +111,8 @@ fn pull_recursive<S: std::io::Read + std::io::Write + Unpin>(
     Ok(())
 }
 
-/// 把本地文件的修改时间设为远端 mtime（`-a`）。失败只忽略：
-/// 某些文件系统（FAT、部分网络盘）不支持设置时间。
+/// Set the local file mtime to the remote value (`-a`). Failures are ignored:
+/// some filesystems (FAT, certain network shares) cannot set timestamps.
 fn set_mtime(path: &Path, secs: u64) {
     let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) else {
         return;

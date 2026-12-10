@@ -17,16 +17,16 @@ use std::sync::{Arc, Mutex};
 
 use crate::auth::AuthKey;
 
-/// 最早的 ADB 协议版本：`data_check` 被计算（字节和）并由接收端校验。
+/// Earliest ADB protocol version: `data_check` is computed (byte sum) and verified by the receiver.
 pub const A_VERSION_MIN: u32 = 0x0100_0000;
-/// 自该版本起 `data_check` 不再计算，也不再校验（AOSP `A_VERSION_SKIP_CHECKSUM`）。
+/// From this version on, `data_check` is neither computed nor verified (AOSP `A_VERSION_SKIP_CHECKSUM`).
 ///
-/// Android 11（API 30）的 adbd 声明此版本：它发出的 CNXN/AUTH/OPEN 帧里
-/// `data_check` 是任意值，官方 adb 同样写入任意值并完全忽略该字段。
-/// 若按老协议校验，会把每一条正常帧判成损坏。老版本（API 21/27）仍是
-/// `A_VERSION_MIN`，用字节和校验，必须写入正确的 [`crate::utils::adb_checksum`]。
+/// Android 11 (API 30) adbd advertises it: in its CNXN/AUTH/OPEN frames
+/// `data_check` holds an arbitrary value; official adb likewise writes anything and ignores the field.
+/// Verifying it under the old rules would mark every valid frame as corrupt. Older releases (API 21/27)
+/// still use `A_VERSION_MIN` with byte-sum verification, so the correct [`crate::utils::adb_checksum`] is required.
 pub const A_VERSION_SKIP_CHECKSUM: u32 = 0x0100_0001;
-/// 我们对外声明的协议版本（与 AOSP 当前 adb 一致）。
+/// Protocol version we advertise (matches current AOSP adb).
 pub const ADB_VERSION: u32 = A_VERSION_SKIP_CHECKSUM;
 /// Maximum payload size negotiated for TCP transports.
 pub const ADB_MAX_DATA_TCP: u32 = 1024 * 1024;
@@ -125,10 +125,10 @@ pub fn decode_message(buf: &[u8]) -> DecodeOutcome {
     decode_message_ex(buf, true)
 }
 
-/// 与 [`decode_message`] 相同，但可按协商版本跳过 `data_crc32` 校验。
+/// Same as [`decode_message`], but can skip `data_crc32` verification based on the negotiated version.
 ///
-/// `verify_crc` 应为「对端版本 < [`A_VERSION_SKIP_CHECKSUM`]」：
-/// 新版本协议里该字段没有意义，校验会误杀正常帧。
+/// `verify_crc` should be `peer version < [`A_VERSION_SKIP_CHECKSUM`]`:
+/// the field is meaningless in newer protocols and verifying it would drop valid frames.
 pub fn decode_message_ex(buf: &[u8], verify_checksum: bool) -> DecodeOutcome {
     if buf.len() < 24 {
         return DecodeOutcome::Incomplete;
@@ -196,17 +196,17 @@ enum ActorCmd {
     Shutdown,
 }
 
-/// 合并后的事件：设备字节 / 控制命令 / 流写入。
+/// Merged events: device bytes / control commands / stream writes.
 ///
-/// 三个来源（reader 线程、命令发送者、流写入者）都投递到同一个通道，
-/// actor 只需单通道阻塞接收，不再需要 `select!` 多路等待。
+/// All three sources (reader thread, command sender, stream writers) feed one channel,
+/// so the actor just blocks on a single channel and no `select!` is needed.
 enum Event {
     Raw(Option<Vec<u8>>),
     Cmd(Option<ActorCmd>),
     Out(Option<(u32, Vec<u8>)>),
 }
 
-/// 解析设备 CNXN banner：`device::ro.product.name=X;ro.product.model=Y;...`
+/// Parse the device CNXN banner: `device::ro.product.name=X;ro.product.model=Y;...`
 fn parse_device_info(banner: &[u8]) -> DeviceInfo {
     let text = String::from_utf8_lossy(banner);
     let body = text.split_once("::").map(|(_, b)| b).unwrap_or("");
@@ -232,13 +232,13 @@ fn parse_device_info(banner: &[u8]) -> DeviceInfo {
     info
 }
 
-/// 设备在 CNXN banner 里自报的身份（`device::ro.product.name=...;...`）。
+/// Identity the device reports in its CNXN banner (`device::ro.product.name=...;...`).
 #[derive(Clone, Debug, Default)]
 pub struct DeviceInfo {
     pub product: String,
     pub model: String,
     pub device: String,
-    /// 设备 CNXN banner 里 `features=` 的列表（如 `shell_v2`、`sendrecv_v2`）。
+    /// The `features=` list from the device CNXN banner (e.g. `shell_v2`, `sendrecv_v2`).
     pub features: Vec<String>,
 }
 
@@ -247,7 +247,7 @@ pub struct DeviceInfo {
 pub struct DeviceConnection {
     cmd_tx: mpsc::Sender<ActorCmd>,
     ready: Arc<Notify>,
-    /// 握手完成后由 CNXN banner 填充，供 `devices -l` 使用。
+    /// Filled from the CNXN banner after handshake; used by `devices -l`.
     info: Arc<Mutex<DeviceInfo>>,
 }
 
@@ -257,12 +257,12 @@ impl DeviceConnection {
         self.ready.wait();
     }
 
-    /// 带超时等待握手完成；返回是否在超时前就绪。
+    /// Wait for the handshake with a timeout; returns whether it became ready in time.
     pub fn wait_ready_timeout(&self, timeout: std::time::Duration) -> bool {
         self.ready.wait_timeout(timeout)
     }
 
-    /// 设备身份（CNXN banner 中的 product/model/device），未知字段为空串。
+    /// Device identity (product/model/device from the CNXN banner); unknown fields are empty.
     pub fn info(&self) -> DeviceInfo {
         self.info.lock().unwrap().clone()
     }
@@ -371,14 +371,14 @@ impl StreamWriter {
     }
 }
 
-/// 非阻塞读取的三态结果，避免把「流结束」与「暂时无数据」混淆。
+/// Three-state result of a non-blocking read, so "end of stream" and "no data yet" stay distinct.
 #[derive(Debug)]
 pub enum TryRead {
-    /// 读到一块数据。
+    /// A chunk of data was read.
     Data(Vec<u8>),
-    /// 流结束（对端关闭）；消费者应停止并发送 FIN。
+    /// End of stream (peer closed); the consumer should stop and send FIN.
     End,
-    /// channel 暂时无数据，可稍后再读。
+    /// The channel has no data right now; retry later.
     WouldBlock,
 }
 
@@ -392,10 +392,10 @@ impl StreamReader {
         self.in_rx.recv().flatten()
     }
 
-    /// 非阻塞读取，三态返回，供 server 转发线程聚合数据块。
+    /// Non-blocking read returning three states, used by the server proxy to batch chunks.
     ///
-    /// 必须区分「流结束信号」与「暂时无数据」：若把结束信号 `Some(None)`
-    /// 误当成空而消费掉，外层循环会永久阻塞（pull/shell 卡死）。
+    /// The end-of-stream signal must be distinguished from "no data": consuming `Some(None)`
+    /// as if it were empty would block the outer loop forever (hanging pull/shell).
     pub fn try_read(&mut self) -> TryRead {
         match self.in_rx.try_recv() {
             Ok(Some(data)) => TryRead::Data(data),
@@ -423,16 +423,16 @@ struct Actor {
     auth: Arc<AuthKey>,
     inbuf: Vec<u8>,
     ready: Arc<Notify>,
-    /// CNXN banner 解析出的设备身份（供 devices -l）。
+    /// Device identity parsed from the CNXN banner (for devices -l).
     info: Arc<Mutex<DeviceInfo>>,
     /// Set once we present our public key during first-time pairing; the
     /// device then waits for the user to approve on-screen (handshake bound
     /// widens from 15s to 300s while this is true).
     awaiting_confirm: bool,
-    /// 对端在 CNXN 中声明的协议版本；决定是否校验 `data_crc32`。
+    /// Protocol version the peer declared in CNXN; decides whether `data_crc32` is verified.
     peer_version: u32,
-    /// 握手期间收到的命令/写出事件：不能丢（否则对应的 oneshot 永远等不到回复），
-    /// 暂存到握手完成后再按序处理。
+    /// Commands/write events received during the handshake must not be dropped (their oneshots would never complete);
+    /// they are buffered and processed in order once the handshake finishes.
     deferred: VecDeque<Event>,
 }
 
@@ -457,7 +457,7 @@ impl Actor {
         Ok(())
     }
 
-    /// 从事件流中等待设备字节（握手期间忽略命令/写出事件）。
+    /// Wait for device bytes from the event stream (commands/writes are ignored during the handshake).
     fn recv_raw_timeout(&mut self, timeout: std::time::Duration) -> RecvTimeout<Vec<u8>> {
         let deadline = std::time::Instant::now() + timeout;
         loop {
@@ -498,8 +498,8 @@ impl Actor {
         // ADB identity string format is "<systemtype>:<serialno>:<banner>"
         // (protocol.txt). We are the host side, so systemtype = "host" with an
         // empty serial number.
-        // 必须带 `features=`：adbd 依据主机 banner 决定启用哪些服务，
-        // 例如没有 `shell_v2` 就会拒绝 `shell,v2,raw:` 而退回 v1。
+        // `features=` is mandatory: adbd enables services based on the host banner,
+        // e.g. without `shell_v2` it rejects `shell,v2,raw:` and falls back to v1.
         let banner_bytes =
             format!("host::features={}\0", crate::protocol::host::features()).into_bytes();
         self.send_raw(&AdbMessage::new(
@@ -981,7 +981,7 @@ pub fn spawn_connection(
     let (ev_tx, ev_rx) = mpsc::channel::<Event>(256);
     let ready = Arc::new(Notify::new());
 
-    // 三路输入合并为一个事件通道，actor 只需单通道接收（替代 select!）。
+    // Three inputs merge into one event channel; the actor reads a single channel (replacing select!).
     {
         let e = ev_tx.clone();
         std::thread::spawn(move || {
@@ -1053,22 +1053,22 @@ mod tests {
 
     #[test]
     fn stream_reader_try_read_distinguishes_end_from_would_block() {
-        // 聚合写正确性依赖三态语义：流结束信号 (Some(None)) 不能被当成空
-        // 吞掉，否则外层循环会永久阻塞。直接构造 channel 验证。
+        // Batched-write correctness relies on the three states: the end signal (Some(None)) must not be treated as empty
+        // or the outer loop blocks forever. Verified by constructing the channel directly.
         let (tx, rx) = mpsc::channel(16);
         let mut reader = StreamReader { in_rx: rx };
-        // 尚无数据
+        // no data yet
         assert!(matches!(reader.try_read(), TryRead::WouldBlock));
-        // 数据块
+        // data chunk
         tx.send(Some(b"chunk".to_vec())).unwrap();
         match reader.try_read() {
             TryRead::Data(d) => assert_eq!(d, b"chunk"),
             other => panic!("expected Data, got {other:?}"),
         }
-        // 流结束信号：必须报告 End，不是 WouldBlock/Data
+        // end-of-stream signal: must report End, not WouldBlock/Data
         tx.send(None).unwrap();
         assert!(matches!(reader.try_read(), TryRead::End));
-        // channel 关闭后也是 End
+        // a closed channel also reports End
         drop(tx);
         assert!(matches!(reader.try_read(), TryRead::End));
     }

@@ -36,7 +36,7 @@ pub fn run(client: &mut AdbClient, kind: WaitKind, timeout: Option<Duration>) ->
     }
 }
 
-/// 按串号格式推断传输类型（TCP 串号为 `host:port`，USB 串号不含 ':'）。
+/// Infer the transport from the serial format (TCP is `host:port`; USB serials contain no ':').
 fn match_kind_fallback(text: &str, kind: WaitKind) -> bool {
     let online: Vec<&str> = text
         .lines()

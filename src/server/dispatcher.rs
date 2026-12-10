@@ -19,11 +19,11 @@ use crate::transport::{DeviceConnection, StreamReader, StreamWriter, TryRead};
 
 /// One registered `forward` entry, owned by the server process.
 struct ForwardEntry {
-    /// 该转发绑定的设备序列号（`host-serial:<serial>:forward:` 形式）。
+    /// Serial of the device this forward is bound to (`host-serial:<serial>:forward:` form).
     serial: Option<String>,
     local_port: u16,
     remote_spec: String,
-    /// 通知 accept 线程退出（同步线程无法 abort）。
+    /// Ask the accept thread to exit (sync threads cannot be aborted).
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: std::thread::JoinHandle<()>,
 }
@@ -85,7 +85,7 @@ pub fn handle_connection(
                 let mut last = render_device_list(&manager);
                 stream.write_all(last.as_bytes())?;
                 stream.flush()?;
-                // 同步版：每 150ms 比较一次设备列表，替代 Notify 唤醒。
+                // Sync version: compare the device list every 150 ms instead of Notify wakeups.
                 loop {
                     if shutdown.is_set() {
                         break;
@@ -131,8 +131,8 @@ pub fn handle_connection(
                 break;
             }
             HostService::SerialService { serial, service } => {
-                // `host-serial:<serial>:forward:<spec>` 仍然是 host 服务：
-                // 必须由本 server 建监听，而不是当成设备服务透传。
+                // `host-serial:<serial>:forward:<spec>` is still a host service:
+                // this server must create the listener instead of proxying it as a device service.
                 if let Some(spec) = service.strip_prefix("forward:") {
                     if let Err(e) = handle_forward(&mut stream, &manager, spec, Some(&serial)) {
                         stream.write_all(&encode_fail(&format!("{e:#}")))?;
@@ -197,8 +197,8 @@ pub fn handle_connection(
                 write_okay_data(&mut stream, out.as_bytes())?;
             }
             HostService::ForwardRemove(local) => {
-                // 官方对不存在的转发返回 FAIL（"listener '<spec>' not found"，
-                // 退出码 1），并不幂等。
+                // Official adb returns FAIL for a missing forward ("listener '<spec>' not found",
+                // exit code 1); it is not idempotent.
                 let port = parse_local_port(&local);
                 let removed = port.and_then(|port| {
                     let mut fwd = forwards().lock().unwrap();
@@ -234,18 +234,18 @@ pub fn handle_connection(
                 write_okay_data(&mut stream, feats.as_bytes())?;
             }
             HostService::GetDevPath(_) => {
-                // USB 设备在 Windows 上是 WinUSB 节点，没有 Linux 风格的
-                // `usb:bus-port` 路径；TCP 设备本来就没有路径。
+                // USB devices are WinUSB nodes on Windows and have no Linux-style
+                // `usb:bus-port` path; TCP devices never had one.
                 write_okay_data(&mut stream, b"unknown")?;
             }
             HostService::Usb => {
-                // 让设备的 adbd 切回 USB 模式。TCP 设备上这会断开当前传输，
-                // 与官方 `adb usb` 行为一致。
+                // Ask the device's adbd to switch back to USB mode. On TCP devices this drops the current
+                // transport, matching official `adb usb`.
                 match first_device_any(&manager) {
                     Some(serial) => {
                         if let Some(conn) = manager.get(&serial) {
                             let _ = conn.open_stream("usb:").map(|mut s| {
-                                // 读掉 adbd 的提示后立即返回（连接随后会断）
+                                // consume adbd's notice and return immediately (the connection drops right after)
                                 let _ = s.read();
                             });
                         }
@@ -255,7 +255,7 @@ pub fn handle_connection(
                 }
             }
             HostService::Reconnect(target) => {
-                // 断开传输即可；客户端/设备会自动重连（TCP 设备需重新 connect）。
+                // Dropping the transport is enough; client/device reconnect automatically (TCP needs a new connect).
                 let drop_all = target.is_empty() || target == "host" || target == "device";
                 if drop_all {
                     for d in manager.list() {
@@ -315,8 +315,8 @@ pub fn handle_connection(
 }
 
 fn handle_connect(stream: &mut TcpStream, manager: &DeviceManager, target: &str) -> Result<()> {
-    // 解析失败必须回 FAIL：直接 `?` 会断开连接，客户端只能看到 EOF，
-    // 报出 "failed to fill whole buffer" 这种误导性错误。
+    // Parse failures must answer FAIL: a bare `?` closes the connection, the client only sees EOF
+    // and reports a misleading "failed to fill whole buffer".
     let addr = match parse_target_addr(target) {
         Ok(a) => a,
         Err(e) => {
@@ -375,7 +375,7 @@ fn handle_forward(
         .parse()
         .context("invalid local port")?;
 
-    // 官方 adb 在建立转发时就校验远端端口，端口 0 必须拒绝（不能等连接建立才报错）。
+    // Official adb validates the remote port when creating the forward; port 0 must be rejected up front.
     if let Some(remote_port) = remote.strip_prefix("tcp:") {
         match remote_port.parse::<u16>() {
             Ok(0) => {
@@ -415,7 +415,7 @@ fn handle_forward(
             None => Rebind::None,
         }
     };
-    // 已有同端口转发时，官方 adb 的 rebind 不返回端口（空负载）。
+    // When rebinding an existing port, official adb returns no port (empty payload).
     let rebound = matches!(&action, Rebind::Handle(..));
     match action {
         Rebind::Conflict => {
@@ -488,7 +488,7 @@ fn handle_forward(
     Ok(())
 }
 
-/// 通知 forward 线程退出并等待其释放端口。
+/// Tell the forward thread to exit and wait until it releases the port.
 fn stop_forward(e: ForwardEntry) {
     e.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = e.handle.join();
@@ -526,10 +526,10 @@ fn proxy_stream(stream: TcpStream, writer: StreamWriter, mut reader: StreamReade
         w.close();
     });
     let t2 = std::thread::spawn(move || {
-        // 聚合写：设备侧每个 WRTE 帧约 64 KiB，逐块 write_all 会产生上千次
-        // syscall。读到第一块后，把 channel 里已缓存的块一并取走合并成一次
-        // 大 write（上限 1 MiB 防止无限累积导致延迟）。对上层是透明字节流，
-        // 不改变帧边界语义；FIN 语义在循环结束后保持一致。
+        // Batched write: each device WRTE frame is ~64 KiB, and per-chunk write_all causes thousands of
+        // syscalls. After the first chunk, drain cached chunks from the channel and merge them into one
+        // large write (capped at 1 MiB to avoid unbounded latency). It is a transparent byte stream
+        // for upper layers; FIN semantics stay identical after the loop.
         const BATCH_LIMIT: usize = 1024 * 1024;
         let mut batch: Vec<u8> = Vec::with_capacity(BATCH_LIMIT);
         let mut pending = reader.read();
@@ -551,14 +551,14 @@ fn proxy_stream(stream: TcpStream, writer: StreamWriter, mut reader: StreamReade
             if cw.write_all(&batch).is_err() {
                 break;
             }
-            // 已在批次内读到流结束信号：写出后立即退出，不再阻塞等待。
+            // End-of-stream was seen while batching: write it out and exit without blocking again.
             if ended {
                 break;
             }
             pending = reader.read();
         }
-        // 设备侧流结束 -> 给客户端发 FIN。仅 drop 不够：t1 还持有同一 socket
-        // 的克隆，内核不会发出 FIN，客户端会一直阻塞在读上（shell/pull 卡死）。
+        // Device stream ended -> send FIN to the client. Dropping alone is not enough: t1 still holds
+        // a clone of the socket, so no FIN is sent and the client blocks forever (hanging shell/pull).
         let _ = cw.shutdown(std::net::Shutdown::Write);
         debug!("proxy device->client stream ended");
     });

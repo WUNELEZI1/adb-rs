@@ -1,20 +1,20 @@
-//! 极简同步运行时原语，替代 `tokio` 的 `mpsc` / `oneshot` / `Notify` / `duplex`。
+//! Minimal synchronous runtime primitives, replacing tokio's `mpsc` / `oneshot` / `Notify` / `duplex`.
 //!
-//! 全部基于 `std` 的 `Mutex + Condvar`，无外部依赖、无线程池、无 reactor：
-//! adb 的连接是"一设备一 actor 线程"的模型，同步阻塞即可，不需要异步调度。
+//! Everything is built on `std` `Mutex + Condvar`: no external deps, no thread pool, no reactor.
+//! ADB connections follow a "one actor thread per device" model, where blocking is enough and async scheduling is unnecessary.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-// ==================== mpsc（有界多生产者单消费者） ====================
+// ==================== mpsc (bounded multi-producer, single-consumer) ====================
 
 struct ChanState<T> {
     buf: VecDeque<T>,
     cap: usize,
     senders: usize,
-    /// 接收端已释放：发送立即失败。
+    /// The receiver was dropped, so sending fails immediately.
     receiver_gone: bool,
 }
 
@@ -24,17 +24,17 @@ struct Chan<T> {
     not_full: Condvar,
 }
 
-/// 有界通道的发送端（可克隆）。
+/// Sending half of a bounded channel (clonable).
 pub struct Sender<T> {
     chan: Arc<Chan<T>>,
 }
 
-/// 有界通道的接收端。
+/// Receiving half of a bounded channel.
 pub struct Receiver<T> {
     chan: Arc<Chan<T>>,
 }
 
-/// `send` 失败：接收端已释放。
+/// `send` failure: the receiver was dropped.
 pub struct SendError<T>(pub T);
 
 impl<T> std::fmt::Debug for SendError<T> {
@@ -48,23 +48,23 @@ impl<T> std::fmt::Display for SendError<T> {
     }
 }
 
-/// `try_send` 失败原因。
+/// Reason a `try_send` failed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TrySendError<T> {
     Full(T),
     Closed(T),
 }
 
-/// `recv` 超时结果。
+/// Result of a timed `recv`.
 pub enum RecvTimeout<T> {
     Data(T),
-    /// 所有发送端已释放且缓冲区为空。
+    /// All senders were dropped and the buffer is empty.
     Closed,
-    /// 超时，暂无数据。
+    /// Timed out with no data available.
     Timeout,
 }
 
-/// 与 tokio 同名的 `mpsc` 命名空间，便于迁移。
+/// `mpsc` namespace matching tokio's names, easing migration.
 #[allow(unused_imports)]
 pub mod mpsc {
     pub use super::{
@@ -72,7 +72,7 @@ pub mod mpsc {
     };
 }
 
-/// 创建有界通道（容量至少 1）。
+/// Create a bounded channel (capacity is at least 1).
 pub fn channel<T>(cap: usize) -> (Sender<T>, Receiver<T>) {
     let chan = Arc::new(Chan {
         state: Mutex::new(ChanState {
@@ -88,7 +88,7 @@ pub fn channel<T>(cap: usize) -> (Sender<T>, Receiver<T>) {
 }
 
 impl<T> Sender<T> {
-    /// 阻塞发送；若通道已满则等待消费者取走数据。
+    /// Blocking send; waits when the channel is full.
     pub fn send(&self, value: T) -> Result<(), SendError<T>> {
         let mut st = self.chan.state.lock().unwrap();
         while st.buf.len() >= st.cap && !st.receiver_gone {
@@ -102,12 +102,12 @@ impl<T> Sender<T> {
         Ok(())
     }
 
-    /// 与 [`Sender::send`] 相同（保留 tokio 命名以便迁移）。
+    /// Same as [`Sender::send`] (tokio naming kept for migration).
     pub fn blocking_send(&self, value: T) -> Result<(), SendError<T>> {
         self.send(value)
     }
 
-    /// 非阻塞发送。
+    /// Non-blocking send.
     pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
         let mut st = self.chan.state.lock().unwrap();
         if st.receiver_gone {
@@ -136,14 +136,14 @@ impl<T> Drop for Sender<T> {
         let mut st = self.chan.state.lock().unwrap();
         st.senders -= 1;
         if st.senders == 0 {
-            // 唤醒所有等待者：它们会在看到 senders == 0 且缓冲为空后返回 None。
+            // Wake all waiters: they return None once senders == 0 and the buffer is empty.
             self.chan.not_empty.notify_all();
         }
     }
 }
 
 impl<T> Receiver<T> {
-    /// 阻塞接收；通道关闭且无剩余数据时返回 `None`。
+    /// Blocking receive; `None` when the channel is closed and drained.
     pub fn recv(&self) -> Option<T> {
         let mut st = self.chan.state.lock().unwrap();
         loop {
@@ -158,12 +158,12 @@ impl<T> Receiver<T> {
         }
     }
 
-    /// 与 [`Receiver::recv`] 相同（保留 tokio 命名以便迁移）。
+    /// Same as [`Receiver::recv`] (tokio naming kept for migration).
     pub fn blocking_recv(&self) -> Option<T> {
         self.recv()
     }
 
-    /// 带超时接收。
+    /// Receive with a timeout.
     pub fn recv_timeout(&self, timeout: Duration) -> RecvTimeout<T> {
         let deadline = std::time::Instant::now() + timeout;
         let mut st = self.chan.state.lock().unwrap();
@@ -188,7 +188,7 @@ impl<T> Receiver<T> {
         }
     }
 
-    /// 非阻塞接收。
+    /// Non-blocking receive.
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
         let mut st = self.chan.state.lock().unwrap();
         if let Some(v) = st.buf.pop_front() {
@@ -223,12 +223,12 @@ struct OneState<T> {
     done: bool,
 }
 
-/// 一次性发送端。
+/// One-shot sender.
 pub struct OneSender<T> {
     shared: Arc<(Mutex<OneState<T>>, Condvar)>,
 }
 
-/// 一次性接收端。
+/// One-shot receiver.
 pub struct OneReceiver<T> {
     shared: Arc<(Mutex<OneState<T>>, Condvar)>,
 }
@@ -274,7 +274,7 @@ impl<T> Drop for OneSender<T> {
 }
 
 impl<T> OneReceiver<T> {
-    /// 阻塞等待；发送端已释放且未发送时返回 `Err(RecvError)`。
+    /// Blocking wait; `Err(RecvError)` if the sender is dropped without sending.
     pub fn recv(self) -> Result<T, RecvError> {
         let (lock, cv) = &*self.shared;
         let mut st = lock.lock().unwrap();
@@ -285,7 +285,7 @@ impl<T> OneReceiver<T> {
     }
 }
 
-/// 与 tokio 同名的 `oneshot` 命名空间，便于迁移。
+/// `oneshot` namespace matching tokio's names, easing migration.
 #[allow(unused_imports)]
 pub mod oneshot {
     pub use super::oneshot as channel;
@@ -311,15 +311,15 @@ pub fn oneshot<T>() -> (OneSender<T>, OneReceiver<T>) {
 // ==================== Notify ====================
 
 struct NotifyState {
-    /// 尚未被消费的 `notify_one` 许可。
+    /// An unconsumed `notify_one` permit.
     permits: usize,
-    /// `notify_waiters` 的代际计数。
+    /// Generation counter for `notify_waiters`.
     generation: u64,
-    /// 是否曾被通知（供轮询式退出检查）。
+    /// Whether a notification was ever seen (for poll-style exit checks).
     signalled: bool,
 }
 
-/// 轻量通知原语：`notify_*` 唤醒 `wait`。
+/// Lightweight notification primitive: `notify_*` wakes `wait`.
 pub struct Notify {
     state: Mutex<NotifyState>,
     cv: Condvar,
@@ -343,7 +343,7 @@ impl Notify {
         }
     }
 
-    /// 唤醒一个等待者（无等待者时保留许可，后续 `wait` 立即返回）。
+    /// Wake one waiter (keeps a permit when nobody waits; a later `wait` returns immediately).
     pub fn notify_one(&self) {
         let mut st = self.state.lock().unwrap();
         st.permits += 1;
@@ -351,7 +351,7 @@ impl Notify {
         self.cv.notify_all();
     }
 
-    /// 唤醒当前所有等待者。
+    /// Wake all current waiters.
     pub fn notify_waiters(&self) {
         let mut st = self.state.lock().unwrap();
         st.generation += 1;
@@ -359,12 +359,12 @@ impl Notify {
         self.cv.notify_all();
     }
 
-    /// 是否已经收到过通知（用于轮询式退出检查）。
+    /// Whether a notification has been received (for poll-style exit checks).
     pub fn is_set(&self) -> bool {
         self.state.lock().unwrap().signalled
     }
 
-    /// 带超时等待一次通知；返回是否在超时前收到。
+    /// Wait once with a timeout; returns whether it arrived in time.
     pub fn wait_timeout(&self, timeout: Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         let mut st = self.state.lock().unwrap();
@@ -390,7 +390,7 @@ impl Notify {
         }
     }
 
-    /// 阻塞等待一次通知（消费一个许可，或等到代际变化）。
+    /// Block for one notification (consume a permit or wait for a generation change).
     pub fn wait(&self) {
         let mut st = self.state.lock().unwrap();
         if st.permits > 0 {
@@ -404,14 +404,14 @@ impl Notify {
     }
 }
 
-// ==================== duplex（双向内存管道） ====================
+// ==================== duplex (bidirectional in-memory pipe) ====================
 
 struct PipeState {
     buf: VecDeque<u8>,
     cap: usize,
-    /// 写端已关闭：读端读到空缓冲后返回 EOF。
+    /// Write half closed: the reader sees EOF once the buffer drains.
     closed_write: bool,
-    /// 读端已关闭：写端返回 BrokenPipe。
+    /// Read half closed: writes return BrokenPipe.
     closed_read: bool,
 }
 
@@ -436,7 +436,7 @@ impl Pipe {
     }
 }
 
-/// 双向内存管道的一端；实现 `Read + Write`。
+/// One end of a bidirectional in-memory pipe; implements `Read + Write`.
 pub struct PipeEnd {
     rx: Arc<Pipe>,
     tx: Arc<Pipe>,
@@ -511,7 +511,7 @@ impl Write for PipeEnd {
 
 impl Drop for PipeEnd {
     fn drop(&mut self) {
-        // 关闭自己这一侧的写端与读端，唤醒对端。
+        // Close this side's read and write halves and wake the peer.
         {
             let mut st = self.tx.state.lock().unwrap();
             st.closed_write = true;
@@ -574,8 +574,8 @@ mod tests {
     #[test]
     fn notify_latches_permit() {
         let n = Notify::new();
-        n.notify_one(); // 无等待者：保留许可
-        n.wait(); // 立即返回，不应阻塞
+        n.notify_one(); // no waiters: the permit is kept
+        n.wait(); // returns immediately, must not block
     }
 
     #[test]

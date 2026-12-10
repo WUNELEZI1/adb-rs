@@ -25,8 +25,8 @@ pub enum ForwardArgs {
 }
 
 pub fn run(client: &mut AdbClient, serial: Option<&str>, args: &ForwardArgs) -> Result<()> {
-    // 带上设备序列号（`host-serial:<serial>:forward:`），与 AOSP 客户端一致：
-    // 这样多设备时转发绑定到明确目标，`--list` 也能显示归属设备。
+    // Include the device serial (`host-serial:<serial>:forward:`), matching the AOSP client:
+    // forwards bind to an explicit device with multiple devices attached, and `--list` shows the owner.
     let target = match args {
         ForwardArgs::Forward { .. } => Some(resolve_serial(client, serial)?),
         _ => None,
@@ -49,11 +49,11 @@ pub fn run(client: &mut AdbClient, serial: Option<&str>, args: &ForwardArgs) -> 
     };
     let data = client.host_command(&service)?;
     let text = String::from_utf8_lossy(&data);
-    // 与官方一致：`--list` 输出 `<serial> <local> <remote>` 行（无表头），
-    // `--remove` / `--remove-all` 静默成功。
+    // Matches official adb: `--list` prints `<serial> <local> <remote>` rows (no header),
+    // and `--remove` / `--remove-all` succeed silently.
     match args {
         ForwardArgs::Remove(_) | ForwardArgs::RemoveAll => {}
-        // 官方 `adb forward --list` 在负载后再补一个换行（空列表也输出一行空行）。
+        // Official `adb forward --list` appends a newline after the payload (even for an empty list).
         ForwardArgs::List => println!("{text}"),
         _ => print!("{text}"),
     }

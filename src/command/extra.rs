@@ -1,4 +1,4 @@
-//! 与官方 adb 对齐的其余子命令：get-state / get-serialno / get-devpath /
+//! Remaining subcommands aligned with official adb: get-state / get-serialno / get-devpath /
 //! start-server / usb / reconnect / attach / detach / remount / verity /
 //! uninstall / bugreport / sideload / keygen。
 
@@ -11,7 +11,7 @@ use crate::client::AdbClient;
 use crate::command::{resolve_serial, shell_exec};
 use crate::error::{Context, Result};
 
-/// 读空一个已接管的服务流。
+/// Drain a service stream that has already been taken over.
 fn drain(mut stream: TcpStream) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = [0u8; 4096];
@@ -24,7 +24,7 @@ fn drain(mut stream: TcpStream) -> Vec<u8> {
     out
 }
 
-/// 打开一个只管输出的设备服务（remount / verity）。
+/// Open a device service whose output we only read (remount / verity).
 fn service_output(client: &mut AdbClient, serial: &str, service: &str) -> Result<String> {
     client.transport(serial)?;
     client.open_device_service(service)?;
@@ -62,7 +62,7 @@ pub fn get_devpath(client: &mut AdbClient, serial: Option<&str>) -> Result<()> {
 }
 
 pub fn start_server(_client: &mut AdbClient) -> Result<()> {
-    // 能构造出 AdbClient 就说明 server 已在运行（必要时自动拉起）。
+    // Constructing an AdbClient means the server is running (started automatically if needed).
     Ok(())
 }
 
@@ -149,8 +149,8 @@ pub fn uninstall(
 
 pub fn bugreport(client: &mut AdbClient, serial: Option<&str>, path: Option<&str>) -> Result<()> {
     let s = resolve_serial(client, serial)?;
-    // `bugreportz -p` 只生成文件并返回 "OK:/path"，比直接消费 `bugreport:`
-    // 服务的流式 zip 简单可靠。
+    // `bugreportz -p` only creates a file and returns "OK:/path", which is simpler and more
+    // reliable than consuming the streaming zip from the `bugreport:` service.
     let out = shell_exec::capture_ok(client, &s, "bugreportz -p")?;
     let remote = out
         .lines()
@@ -169,7 +169,7 @@ pub fn bugreport(client: &mut AdbClient, serial: Option<&str>, path: Option<&str
     client.open_device_service("sync:")?;
     let mut stream = client.take_stream();
     crate::protocol::pull::pull_file(&mut stream, &remote, Path::new(&local), |_| {})?;
-    // 生成完就删掉设备上的副本（官方也会清理）。
+    // Delete the on-device copy after generation (official adb cleans up too).
     let _ = shell_exec::capture(client, &s, &format!("rm -f {remote}"), None);
     println!("bugreport written to {local}");
     Ok(())
@@ -182,8 +182,8 @@ pub fn sideload(client: &mut AdbClient, serial: Option<&str>, file: &str) -> Res
     client.open_device_service("sideload:")?;
     let mut stream = client.take_stream();
 
-    // 设备不在 sideload 模式时，adbd 会立刻关闭/回 FAIL。先做一次带超时的
-    // 窥探：读到 EOF 或 FAIL 就报错，超时则说明设备已在接收数据。
+    // When the device is not in sideload mode, adbd closes or answers FAIL immediately. Peek
+    // once with a timeout: EOF/FAIL is an error, while a timeout means the device is receiving data.
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
     let mut head = [0u8; 4];
     match stream.read(&mut head) {
@@ -230,8 +230,8 @@ pub fn sideload(client: &mut AdbClient, serial: Option<&str>, file: &str) -> Res
     Ok(())
 }
 
-/// `adb sync [-l] [partition...]`：把 `$ANDROID_PRODUCT_OUT/<partition>`
-/// 同步到设备的 `/<partition>`（`sync` 语义即 push --sync）。
+/// `adb sync [-l] [partition...]`: push `$ANDROID_PRODUCT_OUT/<partition>`
+/// to `/<partition>` on the device (`sync` means push --sync).
 pub fn sync(
     client: &mut AdbClient,
     serial: Option<&str>,
@@ -278,7 +278,7 @@ pub fn sync(
     Ok(())
 }
 
-/// 递归列出目录下的所有文件（供 `sync -l`）。
+/// Recursively list all files under a directory (for `sync -l`).
 fn walk_files(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -306,12 +306,12 @@ pub fn keygen(file: &str) -> Result<()> {
 // ---------------------------------------------------------------------------
 // backup / restore
 //
-// 抓官方 adb 1.0.41 的 wire 确认（见 docs）：
-//   * `backup: '-all' '-apk'\0`   —— 参数用单引号包裹、空格分隔
-//   * `restore:\0`                —— 无参数，归档字节随后写入
-// `-f FILE` 是客户端本地选项，不发给设备。设备端需要 GUI 确认，自动化环境
-// 可能一直等待，因此读响应设超时；`.ab` 内容由设备端 backupmanager 生成，
-// 客户端只做字节透传，不解析格式。
+// Verified against official adb 1.0.41 wire captures (see docs):
+//   * `backup: '-all' '-apk'\0`   -- single-quoted args separated by spaces
+//   * `restore:\0`                -- no args; archive bytes follow
+// `-f FILE` is a client-side option and is not sent to the device. The device needs GUI
+// confirmation and would wait forever in automation, so reads time out; the `.ab` body is
+// produced by the device-side backupmanager and passed through verbatim.
 // ---------------------------------------------------------------------------
 
 const BACKUP_FLAGS: &[&str] = &[
@@ -326,8 +326,8 @@ const BACKUP_FLAGS: &[&str] = &[
     "-nosystem",
 ];
 
-/// 解析 `backup` 的原始参数，返回 (本地输出文件, 服务串参数列表)。
-/// 与官方一致：无 `-all/-shared` 且无包名时报错。
+/// Parse raw `backup` arguments into (local output file, service parameter list).
+/// Matches official behaviour: error when neither `-all/-shared` nor a package is given.
 fn parse_backup_args(args: &[String]) -> Result<(String, Vec<String>)> {
     let mut file = String::new();
     let mut params: Vec<String> = Vec::new();
@@ -348,12 +348,12 @@ fn parse_backup_args(args: &[String]) -> Result<(String, Vec<String>)> {
             continue;
         }
         if BACKUP_FLAGS.contains(&a.as_str()) {
-            // 官方把 flag 原样（含前导 `-`）用单引号包裹发给设备。
+            // Official adb sends flags verbatim (including the leading `-`), wrapped in single quotes.
             params.push(a.clone());
         } else if a.starts_with('-') {
             crate::bail!("backup: unknown option {a}");
         } else {
-            // 包名
+            // package name
             params.push(a.clone());
         }
         i += 1;
@@ -364,13 +364,13 @@ fn parse_backup_args(args: &[String]) -> Result<(String, Vec<String>)> {
         crate::bail!("backup either needs a list of packages or -all/-shared");
     }
     if file.is_empty() {
-        // 官方 `adb backup` 无 -f 时默认写到当前目录 backup.ab。
+        // Official `adb backup` writes to backup.ab in the CWD when -f is omitted.
         file = "backup.ab".to_string();
     }
     Ok((file, params))
 }
 
-/// 把参数渲染成官方 wire 格式：`'-all' '-apk'`，特殊字符用反斜杠转义。
+/// Render parameters in official wire format: `'-all' '-apk'`, escaping with backslashes.
 fn quote_backup_params(params: &[String]) -> String {
     params
         .iter()
@@ -391,8 +391,8 @@ pub fn backup(client: &mut AdbClient, serial: Option<&str>, args: &[String]) -> 
     client.open_device_service(&service)?;
     let mut stream = client.take_stream();
 
-    // 设备端需要用户在屏幕上确认。若未确认/不支持，adbd 会立刻回 FAIL 并关闭；
-    // 若已确认，则直接推送 .ab 字节流。用一次带超时的窥探区分两种情况。
+    // The device asks the user to confirm on screen. If declined/unsupported, adbd returns FAIL and closes;
+    // once confirmed it streams the .ab bytes. A single timed peek distinguishes the two cases.
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(
         crate::client::default_read_timeout_ms(),
     )));
@@ -406,7 +406,7 @@ pub fn backup(client: &mut AdbClient, serial: Option<&str>, args: &[String]) -> 
             if text.starts_with("FAIL") {
                 crate::bail!("backup failed: {}", text.trim_start_matches("FAIL").trim());
             }
-            // 已确认：peek 到的就是 .ab 数据开头，继续写完整个文件。
+            // Confirmed: the peeked bytes are the start of the .ab data; write the rest of the file.
             let mut f = std::fs::File::create(&file).with_context(|| format!("create {file}"))?;
             f.write_all(&peek[..n])?;
             let mut total = n as u64;
@@ -424,7 +424,7 @@ pub fn backup(client: &mut AdbClient, serial: Option<&str>, args: &[String]) -> 
             Ok(())
         }
         Err(_) => {
-            // 超时：设备正在等待 GUI 确认，按官方行为提示用户。
+            // Timeout: the device is waiting for GUI confirmation; report it as official does.
             crate::bail!("backup failed: timed out waiting for device confirmation")
         }
     }
@@ -442,7 +442,7 @@ pub fn restore(client: &mut AdbClient, serial: Option<&str>, args: &[String]) ->
     client.open_device_service("restore:")?;
     let mut stream = client.take_stream();
 
-    // 与 backup 同理：设备需 GUI 确认。先窥探一次，避免把 FAIL 文本写进归档。
+    // Same as backup: the device needs GUI confirmation. Peek once so FAIL text is not written into the archive.
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(
         crate::client::default_read_timeout_ms(),
     )));
@@ -454,7 +454,7 @@ pub fn restore(client: &mut AdbClient, serial: Option<&str>, args: &[String]) ->
             if text.starts_with("FAIL") {
                 crate::bail!("restore failed: {}", text.trim_start_matches("FAIL").trim());
             }
-            // 设备已就绪（可能回了 OKAY 或直接接收），把归档字节写入。
+            // The device is ready (OKAY or direct receive); write the archive bytes.
             let mut buf = [0u8; 65536];
             let mut total = 0u64;
             loop {
@@ -491,7 +491,7 @@ mod backup_tests {
         let (file, params) = parse_backup_args(&s(&["-all", "-apk", "-f", "/tmp/x.ab"])).unwrap();
         assert_eq!(file, "/tmp/x.ab");
         assert_eq!(params, s(&["-all", "-apk"]));
-        // 与官方 wire 抓取一致：`backup: '-all' '-apk'`
+        // Matches the official wire capture: `backup: '-all' '-apk'`
         assert_eq!(quote_backup_params(&params), "'-all' '-apk'");
     }
 

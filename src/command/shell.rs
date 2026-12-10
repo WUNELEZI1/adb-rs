@@ -1,8 +1,8 @@
 //! `adb shell [options] [command...]`
 //!
-//! 默认走 Shell v2（stdout/stderr 分离 + 退出码）。`-x` 退回 v1 原始流，
-//! `-t` 请求远端 PTY（全屏程序需要），`-n` 不转发本地 stdin，
-//! `-e <char>` 指定交互式会话的退出字符。
+//! Uses Shell v2 by default (separate stdout/stderr plus exit code). `-x` falls back to the v1 raw stream,
+//! `-t` requests a remote PTY (needed by full-screen programs), `-n` skips local stdin forwarding,
+//! and `-e <char>` sets the escape character for interactive sessions.
 
 use std::sync::Arc;
 
@@ -17,13 +17,13 @@ pub struct ShellOpts {
     pub term: Option<String>,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
-    /// `-t`：请求远端 PTY。
+    /// `-t`: request a remote PTY.
     pub pty: bool,
-    /// `-n`：不转发 stdin。
+    /// `-n`: do not forward stdin.
     pub no_stdin: bool,
-    /// `-x`：关闭退出码与 stdout/stderr 分离，使用旧的 `shell:` 服务。
+    /// `-x`: disable exit code and stdout/stderr separation, using the legacy `shell:` service.
     pub no_exit_code: bool,
-    /// `-e <char>`：交互式会话的退出字符。
+    /// `-e <char>`: escape character for interactive sessions.
     pub escape: Option<u8>,
 }
 
@@ -34,9 +34,9 @@ pub fn run(
     opts: ShellOpts,
 ) -> Result<()> {
     let serial = resolve_serial(client, serial)?;
-    // AOSP 只在设备于 CNXN banner 里声明 `shell_v2` 时才用 v2 服务，
-    // 否则退回 `shell:`（老设备如 Android 5.0 会把 `shell,v2:` 直接 CLSE）。
-    // `-x` 显式强制 v1。必须在 transport() 之前查询特性（见 client.rs）。
+    // AOSP uses the v2 service only when the device declares `shell_v2` in its CNXN banner;
+    // otherwise it falls back to `shell:` (Android 5.0, for example, answers `shell,v2:` with CLSE).
+    // `-x` forces v1 explicitly. Features must be queried before transport() (see client.rs).
     let use_v2 = !opts.no_exit_code && client.device_has_feature(&serial, "shell_v2");
     if use_v2 {
         run_v2(client, &serial, &command.join(" "), &opts)
@@ -45,7 +45,7 @@ pub fn run(
     }
 }
 
-/// 旧协议：`shell:<cmd>` 原始字节流，没有退出码与 stderr 分离。
+/// Legacy protocol: raw byte stream over `shell:<cmd>`, with no exit code or stderr separation.
 fn run_v1(client: &mut AdbClient, serial: &str, command: &str, opts: &ShellOpts) -> Result<()> {
     client.transport(serial)?;
     client.open_device_service(&format!("shell:{command}"))?;
@@ -85,7 +85,7 @@ fn run_v1(client: &mut AdbClient, serial: &str, command: &str, opts: &ShellOpts)
                             return;
                         }
                         if end < n {
-                            return; // 命中退出字符
+                            return; // escape character hit
                         }
                     }
                 }
@@ -110,7 +110,7 @@ fn run_v2(client: &mut AdbClient, serial: &str, command: &str, opts: &ShellOpts)
     let mut cw = stream;
     let mut cr = cw.try_clone()?;
 
-    // 终端尺寸：设备端 PTY 建立后按这个尺寸初始化。
+    // Terminal size: the device PTY is initialised with these dimensions.
     if opts.cols.is_some() || opts.rows.is_some() {
         let msg =
             crate::protocol::shell_v2::window_size(opts.rows.unwrap_or(0), opts.cols.unwrap_or(0));
@@ -155,7 +155,7 @@ fn run_v2(client: &mut AdbClient, serial: &str, command: &str, opts: &ShellOpts)
         let _ = cw.write_all(&encode_message(ShellV2Id::CloseStdin, &[]));
     } else {
         let escape = opts.escape;
-        // 独立线程读 stdin（可能永久阻塞），主线程只等设备侧结束。
+        // A dedicated thread reads stdin (it may block forever); the main thread waits for the device side.
         let _ = std::thread::spawn(move || {
             let mut stdin = std::io::stdin();
             let mut chunk = [0u8; 8192];
@@ -173,7 +173,7 @@ fn run_v2(client: &mut AdbClient, serial: &str, command: &str, opts: &ShellOpts)
                             }
                         }
                         if end < n {
-                            break; // 命中退出字符
+                            break; // escape character hit
                         }
                     }
                 }
