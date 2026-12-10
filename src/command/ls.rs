@@ -42,13 +42,13 @@ fn list_recursive<S: std::io::Read + std::io::Write + Unpin>(
                 entry.mode, entry.size, entry.mtime, entry.name
             );
         } else {
-            // 官方 `adb ls` 的默认格式：mode/size/mtime 各 8 位十六进制 + 名字。
+            // Official `adb ls` default format: mode/size/mtime as 8 hex digits plus the name.
             println!(
                 "{:08x} {:08x} {:08x} {}",
                 entry.mode, entry.size as u32, entry.mtime as u32, entry.name
             );
         }
-        // "." / ".." 也在列表里，递归时必须跳过，否则原地打转。
+        // "." and ".." are listed too and must be skipped when recursing to avoid loops.
         if opts.recursive && entry.is_dir() && entry.name != "." && entry.name != ".." {
             println!("{}:", child);
             list_recursive(stream, &child, opts, caps)?;

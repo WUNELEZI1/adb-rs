@@ -1,18 +1,18 @@
-//! 配对包编解码与消息层加密。
+//! Pairing packet codec and message-layer encryption.
 //!
-//! 线上格式（AOSP `pairing_connection.cpp`）：
+//! Wire format (AOSP `pairing_connection.cpp`):
 //!
 //! ```text
-//! struct PairingPacketHeader {   // 6 字节，packed
-//!     uint8_t  version;          // 固定 1
+//! struct PairingPacketHeader {   // 6 bytes, packed
+//!     uint8_t  version;          // always 1
 //!     uint8_t  type;             // 0 = SPAKE2_MSG, 1 = PEER_INFO
-//!     uint32_t payload;          // 大端
+//!     uint32_t payload;          // big-endian
 //! };
 //! ```
 //!
-//! `PEER_INFO` 的负载是 8192 字节定长 `PeerInfo`（type + data[8191]）的
-//! AES-128-GCM 密文（+16 字节 tag），密钥由 SPAKE2 导出的 64 字节材料经
-//! HKDF-SHA256 派生。
+//! The `PEER_INFO` payload is the AES-128-GCM ciphertext (+16-byte tag) of the
+//! fixed 8192-byte `PeerInfo` (type + data[8191]); the key is derived via
+//! HKDF-SHA256 from the 64 bytes exported by SPAKE2.
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Nonce};
@@ -21,7 +21,7 @@ use sha2::Sha256;
 
 use crate::error::Result;
 
-/// `PeerInfo` 的总长度（AOSP `kMaxPeerInfoSize`）。
+/// Total `PeerInfo` length (AOSP `kMaxPeerInfoSize`).
 pub const PEER_INFO_SIZE: usize = 8192;
 pub const VERSION: u8 = 1;
 
@@ -40,26 +40,26 @@ pub fn encode_header(typ: u8, payload_len: usize) -> [u8; 6] {
     h
 }
 
-/// 解析 6 字节头；返回 (type, payload_len)。
+/// Parse the 6-byte header; returns (type, payload_len).
 pub fn decode_header(h: &[u8; 6]) -> Result<(u8, usize)> {
     if h[0] != VERSION {
-        crate::bail!("配对包版本不支持: {}", h[0]);
+        crate::bail!("unsupported pairing packet version: {}", h[0]);
     }
     let typ = h[1];
     if typ != TYPE_SPAKE2_MSG && typ != TYPE_PEER_INFO {
-        crate::bail!("配对包类型未知: {typ}");
+        crate::bail!("unknown pairing packet type: {typ}");
     }
     let len = u32::from_be_bytes([h[2], h[3], h[4], h[5]]) as usize;
     if len == 0 || len > PEER_INFO_SIZE * 2 {
-        crate::bail!("配对包负载长度异常: {len}");
+        crate::bail!("invalid pairing packet payload length: {len}");
     }
     Ok((typ, len))
 }
 
-/// 构造 8192 字节的 PeerInfo：type 字节 + 数据（其余补零）。
+/// Build the 8192-byte PeerInfo: type byte + data (zero padded).
 pub fn build_peer_info(typ: u8, data: &[u8]) -> Result<[u8; PEER_INFO_SIZE]> {
     if data.len() > PEER_INFO_SIZE - 1 {
-        crate::bail!("PeerInfo 数据过长: {} 字节", data.len());
+        crate::bail!("PeerInfo data too long: {} bytes", data.len());
     }
     let mut out = [0u8; PEER_INFO_SIZE];
     out[0] = typ;
@@ -67,7 +67,7 @@ pub fn build_peer_info(typ: u8, data: &[u8]) -> Result<[u8; PEER_INFO_SIZE]> {
     Ok(out)
 }
 
-/// 从 PeerInfo 里取出 type 与有效数据（去掉尾部补零）。
+/// Extract the type and effective data from a PeerInfo (trailing zeros stripped).
 pub fn parse_peer_info(buf: &[u8]) -> (u8, Vec<u8>) {
     if buf.is_empty() {
         return (0, Vec::new());
@@ -82,7 +82,7 @@ pub fn parse_peer_info(buf: &[u8]) -> (u8, Vec<u8>) {
     (typ, data[..end].to_vec())
 }
 
-/// 配对消息层：AES-128-GCM，序号从 0 起，nonce = LE(seq) || 0。
+/// Pairing message layer: AES-128-GCM, sequence starting at 0, nonce = LE(seq) || 0.
 pub struct PairingCipher {
     cipher: Aes128Gcm,
     enc_seq: u64,
@@ -90,14 +90,14 @@ pub struct PairingCipher {
 }
 
 impl PairingCipher {
-    /// 由 SPAKE2 导出的 64 字节材料派生密钥。
+    /// Derive the key from the 64 bytes exported by SPAKE2.
     pub fn new(key_material: &[u8]) -> Result<Self> {
         let hk = Hkdf::<Sha256>::new(None, key_material);
         let mut key = [0u8; 16];
         hk.expand(b"adb pairing_auth aes-128-gcm key", &mut key)
-            .map_err(|_| crate::anyhow!("配对密钥派生失败"))?;
+            .map_err(|_| crate::anyhow!("pairing key derivation failed"))?;
         Ok(Self {
-            cipher: Aes128Gcm::new_from_slice(&key).expect("16 字节密钥"),
+            cipher: Aes128Gcm::new_from_slice(&key).expect("16-byte key"),
             enc_seq: 0,
             dec_seq: 0,
         })
@@ -114,7 +114,7 @@ impl PairingCipher {
         let ct = self
             .cipher
             .encrypt(&Nonce::from(nonce), plain)
-            .map_err(|_| crate::anyhow!("配对消息加密失败"))?;
+            .map_err(|_| crate::anyhow!("pairing message encryption failed"))?;
         self.enc_seq += 1;
         Ok(ct)
     }
@@ -124,7 +124,9 @@ impl PairingCipher {
         let pt = self
             .cipher
             .decrypt(&Nonce::from(nonce), cipher_text)
-            .map_err(|_| crate::anyhow!("配对消息解密失败（配对码不匹配？）"))?;
+            .map_err(|_| {
+                crate::anyhow!("pairing message decryption failed (wrong pairing code?)")
+            })?;
         self.dec_seq += 1;
         Ok(pt)
     }
@@ -177,7 +179,7 @@ mod tests {
         assert_eq!(ct1.len(), 8208);
         let pt1 = b.decrypt(&ct1).unwrap();
         assert_eq!(pt1, msg);
-        // 第二条消息的 nonce 必须递增，否则会解密失败
+        // The second message must use an incremented nonce or decryption fails
         let ct2 = a.encrypt(b"second").unwrap();
         assert!(b.decrypt(&ct2).is_ok());
     }

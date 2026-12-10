@@ -108,8 +108,8 @@ impl AuthKey {
         }
     }
 
-    /// 生成一对新密钥并落盘：`path` 为私钥（PKCS#8 PEM），`path.pub`
-    /// 为 ADB 公钥格式（base64 + 注释），与官方 `adb keygen` 一致。
+    /// Generate a new key pair and persist it: `path` holds the private key (PKCS#8 PEM) and
+    /// `path.pub` the ADB public key format (base64 + comment), matching official `adb keygen`.
     pub fn generate_to(path: &std::path::Path) -> Result<Self> {
         let key = Self::generate()?;
         if let Some(parent) = path.parent() {

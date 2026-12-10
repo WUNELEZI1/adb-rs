@@ -1,14 +1,14 @@
-//! SPAKE2 over edwards25519，对齐 BoringSSL `crypto/curve25519/spake25519.c`。
+//! SPAKE2 over edwards25519, matching BoringSSL `crypto/curve25519/spake25519.c`.
 //!
-//! AOSP 的无线调试配对用 BoringSSL 的 SPAKE2 变体（不是 RFC 9382 的
-//! SPAKE2+）：客户端是 alice、设备是 bob，密码是 6 位配对码（或 QR 码里的
-//! 随机串），双方名字固定为 `"adb pair client"` / `"adb pair server"`（含 NUL）。
+//! AOSP wireless-debugging pairing uses BoringSSL's SPAKE2 variant (not RFC 9382
+//! SPAKE2+): the client is alice, the device is bob, the password is the 6-digit code (or the
+//! random string from a QR code), and the names are fixed to `"adb pair client"` / `"adb pair server"` (NUL included).
 //!
-//! 这里的实现与 C 版本**逐字节一致**，包括两个不自研的部分：
-//! * `password_scalar` 的「小阶修补」（把低 3 位清零，见 BoringSSL 注释）；
-//! * 256 位非模标量乘点（`ge_scalarmult` 接受任意 256 位值）。
+//! This implementation is **byte-identical** to the C version, including two parts not invented here:
+//! * the "small-order fixup" of `password_scalar` (clears the low 3 bits; see the BoringSSL comments);
+//! * 256-bit non-modular scalar multiplication (`ge_scalarmult` accepts any 256-bit value).
 //!
-//! 点运算与标量归约来自 `curve25519-dalek`（成熟库，不自研椭圆曲线）。
+//! Point arithmetic and scalar reduction come from `curve25519-dalek` (a mature library; we do not roll our own curve).
 
 use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek::scalar::Scalar;
@@ -16,29 +16,29 @@ use curve25519_dalek::traits::Identity;
 use rand::RngExt;
 use sha2::{Digest, Sha512};
 
-/// `kSpakeMSmallPrecomp` 首点（x||y）的 ed25519 压缩形式。
+/// ed25519 compressed form of the first `kSpakeMSmallPrecomp` point (x||y).
 const M_COMPRESSED: [u8; 32] = [
     0x5a, 0xda, 0x7e, 0x4b, 0xf6, 0xdd, 0xd9, 0xad, 0xb6, 0x62, 0x6d, 0x32, 0x13, 0x1c, 0x6b, 0x5c,
     0x51, 0xa1, 0xe3, 0x47, 0xa3, 0x47, 0x8f, 0x53, 0xcf, 0xcf, 0x44, 0x1b, 0x88, 0xee, 0xd1, 0x2e,
 ];
 
-/// `kSpakeNSmallPrecomp` 首点（x||y）的 ed25519 压缩形式。
+/// ed25519 compressed form of the first `kSpakeNSmallPrecomp` point (x||y).
 const N_COMPRESSED: [u8; 32] = [
     0x10, 0xe3, 0xdf, 0x0a, 0xe3, 0x7d, 0x8e, 0x7a, 0x99, 0xb5, 0xfe, 0x74, 0xb4, 0x46, 0x72, 0x10,
     0x3d, 0xbd, 0xdc, 0xbd, 0x06, 0xaf, 0x68, 0x0d, 0x71, 0x32, 0x9a, 0x11, 0x69, 0x3b, 0xc7, 0x78,
 ];
 
-/// edwards25519 主子群的阶 `l`（小端，即 `kOrder`）。
+/// Order `l` of the edwards25519 prime-order subgroup (little-endian, i.e. `kOrder`).
 const ORDER: [u8; 32] = [
     0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
 ];
 
-/// 与 C 的 `sizeof(kClientName)` 一致：包含结尾 NUL。
+/// Matches C's `sizeof(kClientName)`: includes the trailing NUL.
 const CLIENT_NAME: &[u8] = b"adb pair client\0";
 const SERVER_NAME: &[u8] = b"adb pair server\0";
 
-/// 配对中的角色：host 是 alice，设备是 bob。
+/// Roles in pairing: the host is alice, the device is bob.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
     Client,
@@ -48,16 +48,16 @@ pub enum Role {
 fn m_point() -> EdwardsPoint {
     CompressedEdwardsY(M_COMPRESSED)
         .decompress()
-        .expect("SPAKE2 M 是合法的 edwards25519 点")
+        .expect("SPAKE2 M is a valid edwards25519 point")
 }
 
 fn n_point() -> EdwardsPoint {
     CompressedEdwardsY(N_COMPRESSED)
         .decompress()
-        .expect("SPAKE2 N 是合法的 edwards25519 点")
+        .expect("SPAKE2 N is a valid edwards25519 point")
 }
 
-/// 256 位小端加法（丢弃溢出），对应 C 里的 `scalar_add`。
+/// 256-bit little-endian addition (dropping overflow), matching C's `scalar_add`.
 fn add256(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
     let mut out = [0u8; 32];
     let mut carry = 0u16;
@@ -69,7 +69,7 @@ fn add256(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
     out
 }
 
-/// 256 位小端左移 1 位，对应 C 里的 `scalar_double`。
+/// 256-bit little-endian shift left by 1, matching C's `scalar_double`.
 fn shl1(a: &[u8; 32]) -> [u8; 32] {
     let mut out = [0u8; 32];
     let mut carry = 0u8;
@@ -80,7 +80,7 @@ fn shl1(a: &[u8; 32]) -> [u8; 32] {
     out
 }
 
-/// 256 位小端左移 3 位，对应 C 里的 `left_shift_3`（高 3 位被丢弃）。
+/// 256-bit little-endian shift left by 3, matching C's `left_shift_3` (top 3 bits dropped).
 fn left_shift_3(a: &mut [u8; 32]) {
     let mut carry = 0u8;
     for byte in a.iter_mut() {
@@ -90,9 +90,9 @@ fn left_shift_3(a: &mut [u8; 32]) {
     }
 }
 
-/// 非模标量乘点：对应 `ge_scalarmult`，按 256 位逐位处理。
-/// 与 `Scalar` 乘法不同，这里不会先把标量归约到 `l`——SPAKE2 的 mask 点
-/// 带小阶分量，归约会改变结果。
+/// Non-modular scalar multiplication: matches `ge_scalarmult`, processing 256 bits bit by bit.
+/// Unlike `Scalar` multiplication, the scalar is not reduced mod `l` first -- SPAKE2's mask points
+/// carry small-order components, and reduction would change the result.
 fn scalarmult(p: &EdwardsPoint, s: &[u8; 32]) -> EdwardsPoint {
     let mut q = EdwardsPoint::identity();
     for i in (0..256).rev() {
@@ -104,7 +104,7 @@ fn scalarmult(p: &EdwardsPoint, s: &[u8; 32]) -> EdwardsPoint {
     q
 }
 
-/// 一次 SPAKE2 交换的状态机（与 `SPAKE2_CTX` 对应）。
+/// State machine for one SPAKE2 exchange (corresponds to `SPAKE2_CTX`).
 pub struct Spake2 {
     role: Role,
     my_name: &'static [u8],
@@ -116,7 +116,7 @@ pub struct Spake2 {
 }
 
 impl Spake2 {
-    /// 创建上下文并生成自己的消息（对应 `SPAKE2_generate_msg`）。
+    /// Create a context and generate our message (corresponds to `SPAKE2_generate_msg`).
     pub fn new(role: Role, password: &[u8]) -> Self {
         let (my_name, their_name) = match role {
             Role::Client => (CLIENT_NAME, SERVER_NAME),
@@ -132,9 +132,9 @@ impl Spake2 {
         // password_hash = SHA-512(password)
         let password_hash: [u8; 64] = Sha512::digest(password).into();
 
-        // password_scalar = hash mod l，再做小阶修补（把低 3 位清零）。
-        // C 版通过「加上 l 的 1/2/4 倍」实现；这里逐位复刻同一过程，
-        // 因为 mask 点含小阶分量，必须保持 256 位原值而非归约值。
+        // password_scalar = hash mod l, then the small-order fixup (clear the low 3 bits).
+        // The C version does this by adding 1/2/4 multiples of l; we replicate the exact process
+        // because mask points carry small-order components and must keep the raw 256-bit value.
         let mut password_scalar = Scalar::from_bytes_mod_order_wide(&password_hash).to_bytes();
         let mut order = ORDER;
         for bit in 0..3 {
@@ -167,7 +167,7 @@ impl Spake2 {
         }
     }
 
-    /// 用固定私钥构造（仅测试用，便于与独立实现逐字节比对）。
+    /// Construct with a fixed private key (tests only, for byte-level comparison with an independent implementation).
     #[cfg(test)]
     pub fn with_private_key(role: Role, password: &[u8], private_key: [u8; 32]) -> Self {
         let (my_name, their_name) = match role {
@@ -204,16 +204,16 @@ impl Spake2 {
         }
     }
 
-    /// 自己的公钥消息（32 字节）。
+    /// Our public message (32 bytes).
     pub fn msg(&self) -> &[u8; 32] {
         &self.my_msg
     }
 
-    /// 处理对端消息并导出 64 字节密钥材料（对应 `SPAKE2_process_msg`）。
+    /// Process the peer message and export 64 bytes of key material (corresponds to `SPAKE2_process_msg`).
     pub fn finish(self, their_msg: &[u8; 32]) -> Option<[u8; 64]> {
         let q_star = CompressedEdwardsY(*their_msg).decompress()?;
 
-        // 用同一个 password_scalar 去掉对端的 mask：对端用的点与自己的相反。
+        // Remove the peer's mask with the same password_scalar: the peer uses the opposite point.
         let peer_mask = scalarmult(
             &if self.role == Role::Client {
                 n_point()
@@ -234,7 +234,7 @@ impl Spake2 {
 
         // SHA-512(LP(my_name) LP(their_name) LP(my_msg) LP(their_msg)
         //         LP(shared) LP(password_hash))
-        // 名字顺序固定为 client 在前（bob 侧交换）。
+        // Name order is fixed with the client first (swapped on the bob side).
         let (first_name, second_name) = match self.role {
             Role::Client => (self.my_name, self.their_name),
             Role::Server => (self.their_name, self.my_name),
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn m_and_n_are_valid_points() {
-        // 若常量抄错，解压会失败——这是最容易出错的一步。
+        // A mistyped constant makes decompression fail -- this is the easiest step to get wrong.
         let _ = m_point();
         let _ = n_point();
     }
@@ -280,7 +280,7 @@ mod tests {
 
         let a_key = alice.finish(&b_msg).expect("alice key");
         let b_key = bob.finish(&a_msg).expect("bob key");
-        assert_eq!(a_key, b_key, "相同密码必须导出相同密钥");
+        assert_eq!(a_key, b_key, "the same password must derive the same key");
     }
 
     #[test]
@@ -290,16 +290,23 @@ mod tests {
         let (a_msg, b_msg) = (*alice.msg(), *bob.msg());
         let a_key = alice.finish(&b_msg).unwrap();
         let b_key = bob.finish(&a_msg).unwrap();
-        assert_ne!(a_key, b_key, "密码不同时不应导出相同密钥");
+        assert_ne!(
+            a_key, b_key,
+            "different passwords must not derive the same key"
+        );
     }
 
     #[test]
     fn message_is_deterministic_shape() {
-        // 每次生成的消息不同（随机私钥），但长度固定 32。
+        // Each generated message differs (random private key) but is always 32 bytes.
         let a = Spake2::new(Role::Client, b"x");
         let b = Spake2::new(Role::Client, b"x");
         assert_eq!(a.msg().len(), 32);
-        assert_ne!(a.msg(), b.msg(), "私钥随机，消息不应相同");
+        assert_ne!(
+            a.msg(),
+            b.msg(),
+            "random private keys must produce different messages"
+        );
     }
 
     fn hex(b: &[u8]) -> String {
@@ -308,8 +315,8 @@ mod tests {
 
     #[test]
     fn matches_independent_python_reference() {
-        // 由 /tmp/spake_ref.py（教科书 ed25519 公式的独立实现）生成。
-        // 若这里失败，说明点运算/M 与 N/密码标量处理与参考实现不一致。
+        // Generated by /tmp/spake_ref.py (an independent implementation of the textbook ed25519 formulas).
+        // A failure here means point arithmetic / M and N / password-scalar handling diverges from the reference.
         let pwd = b"testpass123";
         let mut pk_a = [0u8; 32];
         pk_a[..8].copy_from_slice(&1234567u64.to_le_bytes());
@@ -336,7 +343,7 @@ mod tests {
 
     #[test]
     fn password_scalar_low_bits_are_cleared() {
-        // 复刻 C 的断言：修补后低 3 位必须为 0。
+        // Replicates the C assertion: after the fixup the low 3 bits must be 0.
         for pwd in [b"123456".as_slice(), b"000000", b"a", b"", b"testpass123"] {
             let s = Spake2::new(Role::Client, pwd);
             assert_eq!(s.password_scalar[0] & 7, 0, "pwd={pwd:?}");
@@ -366,12 +373,15 @@ mod x25519_check {
         let shared = h("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
 
         let ap = MontgomeryPoint::mul_base_clamped(alice_priv).to_bytes();
-        assert_eq!(ap, alice_pub, "mul_base_clamped 与 RFC 7748 不符");
+        assert_eq!(ap, alice_pub, "mul_base_clamped disagrees with RFC 7748");
 
         let bp = MontgomeryPoint::mul_base_clamped(bob_priv).to_bytes();
-        assert_eq!(bp, bob_pub, "bob 公钥不符");
+        assert_eq!(bp, bob_pub, "bob public key mismatch");
 
         let s1 = MontgomeryPoint(bob_pub).mul_clamped(alice_priv).to_bytes();
-        assert_eq!(s1, shared, "共享密钥不符（mul_clamped 语义错误）");
+        assert_eq!(
+            s1, shared,
+            "shared secret mismatch (wrong mul_clamped semantics)"
+        );
     }
 }

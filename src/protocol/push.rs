@@ -57,9 +57,9 @@ pub fn push_file<S: Read + Write + Unpin>(
     // comma and applies `mode &= 0777` itself).
     let arg = send_arg(remote, 0o100644);
 
-    // 小文件合并成一次 write：transport 层「一次 write = 一个 WRTE 帧」，
-    // 设备对每个 WRTE 回一个 OKAY。分开发 SEND / DATA / DONE 会让每个小文件
-    // 多出两次往返（1000 个文件实测慢 4.7 倍）；合并后与官方 adb 一致。
+    // Small files are merged into one write: at the transport layer "one write = one WRTE frame",
+    // and the device answers each WRTE with an OKAY. Sending SEND / DATA / DONE separately
+    // adds two round-trips per file (4.7x slower for 1000 files in testing); merging matches official adb.
     if meta.len() <= SYNC_DATA_MAX as u64 {
         let data = std::fs::read(local)?;
         let mut buf = Vec::with_capacity(16 + arg.len() + data.len());
@@ -92,13 +92,13 @@ pub fn push_file<S: Read + Write + Unpin>(
     read_terminal_status(stream)
 }
 
-/// `sendrecv_v2` 的单块上限：官方 adb 用 1 MiB。
+/// Per-chunk limit for `sendrecv_v2`: official adb uses 1 MiB.
 pub const SYNC_DATA_V2_MAX: usize = 1024 * 1024;
 
-/// `sendrecv_v2` 推送：`SND2 <path>` + `SND2 <mode><flags>`，随后 DATA/DONE。
+/// `sendrecv_v2` push: `SND2 <path>` + `SND2 <mode><flags>`, followed by DATA/DONE.
 ///
-/// `flags = 0` 表示不压缩（AOSP 的 brotli/lz4/zstd 都需要额外的压缩器，
-/// 这里不实现；设备在 flags=0 时按原始字节处理）。
+/// `flags = 0` means no compression (AOSP's brotli/lz4/zstd need extra compressors
+/// that are not implemented here; with flags=0 the device treats data as raw bytes).
 pub fn push_file_v2<S: Read + Write + Unpin>(
     stream: &mut S,
     local: &Path,
@@ -113,9 +113,9 @@ pub fn push_file_v2<S: Read + Write + Unpin>(
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
-    // 第一条是标准 sync 消息（id + 长度 + path）；第二条是裸结构
-    // `sync_send_v2 {id, mode, flags}` —— **没有长度字段**（真机实测，
-    // 加长度会被 adbd 读成 `unknown flags`）。
+    // The first is a standard sync message (id + length + path); the second is a bare
+    // `sync_send_v2 {id, mode, flags}` -- **no length field** (verified on a real device;
+    // adding a length makes adbd read it as `unknown flags`).
     let mut head = Vec::new();
     append_sync(&mut head, b"SND2", remote.as_bytes());
     head.extend_from_slice(b"SND2");
@@ -123,9 +123,9 @@ pub fn push_file_v2<S: Read + Write + Unpin>(
     head.extend_from_slice(&0u32.to_le_bytes());
     stream.write_all(&head)?;
 
-    // 单个 DATA 消息仍受 SYNC_DATA_MAX(64 KiB) 限制，但可以把多条拼进
-    // 一次 write（一次 write 会合并成尽量大的 WRTE），这正是官方 v2 的
-    // 1 MiB 帧的来源。
+    // A single DATA message is still capped by SYNC_DATA_MAX (64 KiB), but several can be
+    // packed into one write (one write becomes the largest possible WRTE); this is exactly
+    // where official v2's 1 MiB frames come from.
     let mut file = File::open(local)?;
     let mut buf = vec![0u8; SYNC_DATA_V2_MAX];
     loop {
@@ -144,7 +144,7 @@ pub fn push_file_v2<S: Read + Write + Unpin>(
     read_terminal_status(stream)
 }
 
-/// 把一条 sync 消息（id + LE 长度 + 负载）追加到缓冲区，供合并写出。
+/// Append one sync message (id + LE length + payload) to the buffer for batched writes.
 fn append_sync(buf: &mut Vec<u8>, id: &[u8; 4], data: &[u8]) {
     buf.extend_from_slice(id);
     buf.extend_from_slice(&(data.len() as u32).to_le_bytes());

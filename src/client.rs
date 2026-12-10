@@ -120,9 +120,9 @@ impl AdbClient {
         } else if &status == b"FAIL" {
             let _ = read_local_message(stream);
             #[cfg(windows)]
-            let hint = "adb kill-server 或 taskkill /F /IM adb.exe";
+            let hint = "adb kill-server or taskkill /F /IM adb.exe";
             #[cfg(not(windows))]
-            let hint = "adb kill-server 或 pkill -f 'adb.*server'";
+            let hint = "adb kill-server or pkill -f 'adb.*server'";
             crate::bail!(
                 "adb-rs server is not running — another adb daemon (adb.exe) is \
                  occupying port 5037. Stop it first (e.g. {hint}) so adb-rs can \
@@ -134,10 +134,10 @@ impl AdbClient {
     }
 
     /// Send a `host:` command and return the OKAY payload (or fail).
-    /// 与 [`host_command`] 相同，但把 FAIL 的负载原样返回而不当作错误。
+    /// Like [`host_command`], but returns the FAIL payload verbatim instead of an error.
     ///
-    /// `host:connect` 需要它：官方 `adb connect` 在解析失败时打印
-    /// "failed to resolve host: ..." 并以 0 退出。
+    /// Needed by `host:connect`: official `adb connect` prints
+    /// "failed to resolve host: ..." and exits 0 when resolution fails.
     pub fn host_command_raw(&mut self, service: &str) -> Result<(bool, Vec<u8>)> {
         let stream = self.stream.as_mut().unwrap();
         stream.write_all(&encode_local(service.as_bytes()))?;
@@ -156,7 +156,7 @@ impl AdbClient {
         Ok(data)
     }
 
-    /// 设备声明的特性列表（来自 CNXN banner），失败时返回空集。
+    /// Features advertised by the device (from the CNXN banner); empty on failure.
     pub fn device_features(&mut self, serial: &str) -> Vec<String> {
         match self.host_command(&format!("host:device-features:{serial}")) {
             Ok(d) => String::from_utf8_lossy(&d)
@@ -168,10 +168,10 @@ impl AdbClient {
         }
     }
 
-    /// 设备是否声明了某个 CNXN 特性（如 `shell_v2`、`stat_v2`）。
+    /// Whether the device advertises a CNXN feature (e.g. `shell_v2`, `stat_v2`).
     ///
-    /// 老的 adbd（Android < 8，协议版本 `A_VERSION_MIN`）不声明任何 feature，
-    /// 此时必须回退到 v1 服务（`shell:` 等），否则设备会以 CLSE 拒绝 v2 服务。
+    /// Legacy adbd (Android < 8, protocol version `A_VERSION_MIN`) advertises no features;
+    /// we must then fall back to v1 services (`shell:`, etc.) or the device rejects v2 with CLSE.
     pub fn device_has_feature(&mut self, serial: &str, feature: &str) -> bool {
         self.device_features(serial).iter().any(|f| f == feature)
     }
@@ -212,19 +212,19 @@ impl AdbClient {
     }
 }
 
-/// 读取设备服务 OPEN 之后的状态帧：`OKAY`/`FAIL` + 4 位十六进制长度 + 负载。
+/// Read the status frame after OPEN on a device service: `OKAY`/`FAIL` + 4-hex length + payload.
 ///
-/// 用于接管裸流后仍需先消费状态行的命令（如 `reverse:`）。
+/// Used by commands that take over the raw stream but must consume a status line first (e.g. `reverse:`).
 pub fn read_stream_status(stream: &mut TcpStream) -> Result<Vec<u8>> {
-    // adbd 对 `reverse:` 的两种回复（真机实测）：
-    //   * 绑定/删除：`OKAY` + 4 位十六进制长度 + 负载
-    //   * 列表：      4 位十六进制长度 + 负载（没有 OKAY 前缀）
+    // adbd has two reply shapes for `reverse:` (verified on a real device):
+    //   * bind/remove: `OKAY` + 4-hex length + payload
+    //   * list:        4-hex length + payload (no OKAY prefix)
     let mut head = [0u8; 4];
     stream.read_exact(&mut head)?;
     match &head {
         b"OKAY" => {
-            // 绑定类回复是 `OKAY` + 4 位十六进制长度 + 负载；
-            // `killforward*` 只回 4 字节 `OKAY` 就关闭，没有长度字段。
+            // Bind-style replies are `OKAY` + 4-hex length + payload;
+            // `killforward*` replies with the 4-byte `OKAY` only and closes, with no length field.
             let mut len4 = [0u8; 4];
             if stream.read_exact(&mut len4).is_err() {
                 return Ok(Vec::new());
@@ -279,8 +279,8 @@ fn read_status(stream: &mut TcpStream) -> Result<(bool, Vec<u8>)> {
     }
 }
 
-/// backup/restore 窥探设备响应的超时（毫秒）。设备端需 GUI 确认，超时后
-/// 按官方行为提示用户，而不是无限等待。
+/// Timeout (ms) for peeking at the device response during backup/restore. The device
+/// requires GUI confirmation; on timeout we report it instead of waiting forever.
 pub fn default_read_timeout_ms() -> u64 {
     10_000
 }

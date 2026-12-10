@@ -1,7 +1,7 @@
-//! `adb mdns check` / `adb mdns services` —— 局域网 ADB 服务发现。
+//! `adb mdns check` / `adb mdns services` -- LAN ADB service discovery.
 //!
-//! 只实现客户端侧的 mDNS 查询（PTR/SRV/A），用于发现开启了无线调试的设备；
-//! 配对（`adb pair`）需要 SPAKE2 + TLS，不在本模块范围内。
+//! Implements only the client side of mDNS queries (PTR/SRV/A) to discover devices with
+//! wireless debugging enabled; pairing (`adb pair`) needs SPAKE2 + TLS and lives elsewhere.
 
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
@@ -13,7 +13,7 @@ const MDNS_ADDR: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const MDNS_PORT: u16 = 5353;
 const SERVICES: [&str; 2] = ["_adb-tls-connect._tcp.local", "_adb-tls-pairing._tcp.local"];
 
-/// `adb mdns check`：能否在 5353 上监听（有别的 mDNS 守护进程时可能失败）。
+/// `adb mdns check`: whether we can listen on 5353 (may fail if another mDNS daemon runs).
 pub fn check() -> Result<()> {
     match UdpSocket::bind(("0.0.0.0", MDNS_PORT)) {
         Ok(_) => println!("mdns daemon available"),
@@ -22,7 +22,7 @@ pub fn check() -> Result<()> {
     Ok(())
 }
 
-/// `adb mdns services`：发 PTR 查询并收集 1.5 秒内的应答。
+/// `adb mdns services`: send a PTR query and collect replies for 1.5 seconds.
 pub fn services() -> Result<()> {
     let sock = UdpSocket::bind(("0.0.0.0", 0))?;
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -35,7 +35,7 @@ pub fn services() -> Result<()> {
     for svc in SERVICES {
         encode_name(&mut packet, svc);
         packet.extend_from_slice(&12u16.to_be_bytes()); // PTR
-        packet.extend_from_slice(&0x8001u16.to_be_bytes()); // IN + 单播应答
+        packet.extend_from_slice(&0x8001u16.to_be_bytes()); // IN + unicast response
     }
     let _ = sock.send_to(&packet, (MDNS_ADDR, MDNS_PORT));
 
@@ -65,7 +65,7 @@ pub fn services() -> Result<()> {
         let short = instance.trim_end_matches(".local").trim_end_matches('.');
         println!("{short}\t{port}\t{ip}:{port}");
     }
-    // 只有 PTR 没有 SRV 时也列出来（有些实现分开发送）。
+    // List entries that have PTR but no SRV (some implementations send them separately).
     for n in names {
         if !srvs.iter().any(|(i, _, _)| i == &n) {
             let short = n.trim_end_matches(".local").trim_end_matches('.');
@@ -83,7 +83,7 @@ fn encode_name(out: &mut Vec<u8>, name: &str) {
     out.push(0);
 }
 
-/// 读一个（可能带压缩指针的）域名，返回名字与消耗的字节数。
+/// Read a (possibly compression-pointer) domain name; returns the name and bytes consumed.
 fn read_name(buf: &[u8], mut pos: usize) -> Option<(String, usize)> {
     let mut labels = Vec::new();
     let mut consumed = 0usize;
@@ -183,7 +183,7 @@ fn parse_response(
     }
 }
 
-/// 供外部构造 socket 地址（保留给将来的配对实现）。
+/// Exposed for building socket addresses (reserved for a future pairing implementation).
 #[allow(dead_code)]
 pub fn mdns_socket_addr() -> SocketAddr {
     SocketAddr::from((MDNS_ADDR, MDNS_PORT))

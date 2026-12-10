@@ -1,9 +1,9 @@
-//! 生成一次性自签 X.509 证书（配对 TLS 用）。
+//! Generate a throwaway self-signed X.509 certificate (for pairing TLS).
 //!
-//! AOSP 的配对让双方各拿一张自签证书做 TLS 1.3 双向认证，但**服务端不校验
-//! 对端证书**（`SetCertVerifyCallback([](X509_STORE_CTX*) { return 1; })`）。
-//! 所以这里只需要一张结构合法、能被 BoringSSL 解析的证书，不需要 CA、扩展
-//! 或 SAN。DER 编码手写（约 100 行），签名复用 `rsa` crate。
+//! AOSP pairing gives each side a self-signed certificate for mutual TLS 1.3, but the **server
+//! does not verify the peer** (`SetCertVerifyCallback([](X509_STORE_CTX*) { return 1; })`).
+//! So we only need a structurally valid certificate BoringSSL can parse; no CA, extensions
+//! or SAN. DER encoding is hand-written (~100 lines) and signing reuses the `rsa` crate.
 
 use rsa::pkcs1::EncodeRsaPublicKey;
 use rsa::pkcs1v15::SigningKey;
@@ -13,7 +13,7 @@ use sha2::Sha256;
 
 use crate::error::{Context, Result};
 
-/// 一个 DER TLV：tag + 长度 + 内容。
+/// One DER TLV: tag + length + content.
 fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(content.len() + 6);
     out.push(tag);
@@ -42,7 +42,7 @@ fn set(children: &[Vec<u8>]) -> Vec<u8> {
     tlv(0x31, &children.concat())
 }
 
-/// DER INTEGER：去掉前导零，若最高位为 1 则补 0x00 保持正数。
+/// DER INTEGER: strip leading zeros and prepend 0x00 when the top bit is set to stay positive.
 fn integer(value: &[u8]) -> Vec<u8> {
     let mut v = value;
     while v.len() > 1 && v[0] == 0 {
@@ -56,7 +56,7 @@ fn integer(value: &[u8]) -> Vec<u8> {
     tlv(0x02, &body)
 }
 
-/// DER OID（内容为已编码的弧串，不含 tag/len）。
+/// DER OID (content is the encoded arc string, without tag/len).
 fn oid(encoded: &[u8]) -> Vec<u8> {
     tlv(0x06, encoded)
 }
@@ -89,28 +89,31 @@ fn name(cn: &str) -> Vec<u8> {
     seq(&[set(&[seq(&[oid_common_name(), tlv(0x0c, cn.as_bytes())])])])
 }
 
-/// UTCTime：`YYMMDDHHMMSSZ`。配对证书有效期只需覆盖握手瞬间。
+/// UTCTime: `YYMMDDHHMMSSZ`. The pairing certificate only needs to cover the handshake moment.
 fn utc_time(yy: u8, mm: u8, dd: u8) -> Vec<u8> {
     let s = format!("{yy:02}{mm:02}{dd:02}000000Z");
     tlv(0x17, s.as_bytes())
 }
 
-/// 生成 (证书 DER, 私钥) 对。`cn` 只用于调试显示，服务端不校验。
+/// Generate a (certificate DER, private key) pair. `cn` is for debugging only; the server does not verify it.
 pub fn self_signed(cn: &str) -> Result<(Vec<u8>, RsaPrivateKey)> {
     let mut rng = rand::rng();
-    let private = RsaPrivateKey::new(&mut rng, 2048).context("生成配对用 RSA 密钥失败")?;
+    let private =
+        RsaPrivateKey::new(&mut rng, 2048).context("failed to generate the pairing RSA key")?;
     let public = RsaPublicKey::from(&private);
 
-    // serial：16 字节随机正整数
+    // serial: 16 random bytes as a positive integer
     let mut serial = [0u8; 16];
     rand::RngExt::fill(&mut rng, &mut serial);
     serial[0] &= 0x7f;
 
-    let pub_der = public.to_pkcs1_der().context("编码 RSA 公钥失败")?;
+    let pub_der = public
+        .to_pkcs1_der()
+        .context("failed to encode the RSA public key")?;
     let spki = seq(&[
         seq(&[oid_rsa_encryption(), null()]),
         tlv(0x03, &{
-            let mut b = vec![0u8]; // BIT STRING 的 unused-bits 计数
+            let mut b = vec![0u8]; // BIT STRING unused-bits count
             b.extend_from_slice(pub_der.as_bytes());
             b
         }),
@@ -131,11 +134,11 @@ pub fn self_signed(cn: &str) -> Result<(Vec<u8>, RsaPrivateKey)> {
         spki,
     ]);
 
-    // SHA256 + PKCS#1 v1.5 签名
+    // SHA256 + PKCS#1 v1.5 signature
     let signing_key = SigningKey::<Sha256>::from(private.clone());
     let signature = signing_key
         .try_sign_with_rng(&mut rng, &tbs)
-        .context("自签证书签名失败")?;
+        .context("failed to sign the self-signed certificate")?;
 
     let cert = seq(&[
         tbs,
@@ -157,7 +160,7 @@ mod tests {
     #[test]
     fn der_length_encoding() {
         assert_eq!(tlv(0x04, &[1, 2, 3]), vec![0x04, 0x03, 1, 2, 3]);
-        // 128 字节内容必须用长形式长度
+        // 128-byte content requires the long-form length
         let long = tlv(0x04, &[0u8; 128]);
         assert_eq!(&long[..3], &[0x04, 0x81, 0x80]);
         let longer = tlv(0x04, &[0u8; 300]);
@@ -173,21 +176,25 @@ mod tests {
     #[test]
     fn certificate_parses_as_der() {
         let (der, _key) = self_signed("adb-rs-test").unwrap();
-        // 顶层必须是 SEQUENCE
+        // top level must be a SEQUENCE
         assert_eq!(der[0], 0x30);
-        assert!(der.len() > 500, "证书长度异常: {}", der.len());
-        // 内部应当出现 CN 的 UTF8String
+        assert!(
+            der.len() > 500,
+            "unexpected certificate length: {}",
+            der.len()
+        );
+        // the CN UTF8String must appear inside
         let needle = b"adb-rs-test";
         assert!(
             der.windows(needle.len()).any(|w| w == needle),
-            "证书里找不到 CN"
+            "CN not found in certificate"
         );
     }
 }
 
 #[cfg(test)]
 mod dump {
-    /// 手工验证用：`cargo test write_der -- --ignored --nocapture`
+    /// For manual inspection: `cargo test write_der -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn write_der_for_openssl() {

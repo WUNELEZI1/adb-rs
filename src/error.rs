@@ -1,11 +1,11 @@
-//! 自实现错误类型与 `Context`，替代 `anyhow` 依赖。
+//! A self-contained error type and `Context`, replacing the `anyhow` dependency.
 //!
-//! 保留 anyhow 的核心易用性：任意标准错误经 `?` 透传；`bail!`/`anyhow!`
-//! 按 `format!` 语法构造消息；`.context("...")` 添加上下文。零外部依赖。
+//! Keeps anyhow's core ergonomics: any std error propagates via `?`; `bail!`/`anyhow!`
+//! build messages with `format!` syntax; `.context("...")` adds context. Zero external deps.
 
 use std::fmt;
 
-/// 通用错误：包装任意实现了 `std::error::Error` 的错误，或一条消息。
+/// Generic error: wraps any `std::error::Error` or a plain message.
 pub struct Error {
     inner: Box<dyn std::error::Error + Send + Sync>,
 }
@@ -25,7 +25,7 @@ impl fmt::Debug for MsgError {
 impl std::error::Error for MsgError {}
 
 impl Error {
-    /// 由消息构造错误（等效于 `anyhow!`）。
+    /// Build an error from a message (equivalent to `anyhow!`).
     pub fn msg(s: impl Into<String>) -> Self {
         Error {
             inner: Box::new(MsgError(s.into())),
@@ -43,17 +43,17 @@ impl fmt::Debug for Error {
         write!(f, "{}", self.inner)
     }
 }
-/// 任意标准错误 -> `Error`，使 `?` 对 io/parse 等错误直接生效。
+/// Any std error -> `Error`, so `?` works directly for io/parse errors.
 impl<E: std::error::Error + Send + Sync + 'static> From<E> for Error {
     fn from(e: E) -> Self {
         Error { inner: Box::new(e) }
     }
 }
 
-/// 结果别名（替代 `crate::error::Result`）。
+/// Result alias (replaces `crate::error::Result`).
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// 为 `Result` 添加上下文（替代 `crate::error::Context`）。
+/// Add context to `Result` (replaces `crate::error::Context`).
 pub trait Context<T> {
     fn context<C: fmt::Display>(self, ctx: C) -> Result<T>;
     fn with_context<C: fmt::Display, F: FnOnce() -> C>(self, f: F) -> Result<T>;

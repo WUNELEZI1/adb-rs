@@ -34,7 +34,7 @@ pub fn run_server(manager: DeviceManager, shutdown: Arc<Notify>) -> crate::error
     };
     info!("adb-rs server listening on 127.0.0.1:{ADB_SERVER_PORT}");
 
-    // 非阻塞 accept + 短轮询，便于及时响应 shutdown（同步运行时无 select）。
+    // Non-blocking accept plus short polling keeps shutdown responsive (no select in a sync runtime).
     listener.set_nonblocking(true)?;
     loop {
         if shutdown.is_set() {

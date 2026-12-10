@@ -251,7 +251,7 @@ fn opt_u16(args: &SubArgs, name: &str) -> Result<Option<u16>> {
     }
 }
 
-/// 解析 install / install-multiple 的标志位。
+/// Parse flags for install / install-multiple.
 fn install_opts(args: &SubArgs) -> command::install::InstallOpts {
     command::install::InstallOpts {
         replace: args.has(&["-r"]),
@@ -471,18 +471,18 @@ fn parse_cli(raw: &[String]) -> Result<Cli> {
 }
 
 fn main() -> Result<()> {
-    // 语言选择优先于一切输出：`--language <LANG>` 可出现在任意位置
-    // （如 `adb-rs help --language zh-CN`），未指定时回退到环境变量。
+    // Language selection takes precedence over all output: `--language <LANG>` may appear anywhere
+    // (e.g. `adb-rs help --language zh-CN`); falls back to the environment variable when omitted.
     i18n::detect_env();
     let mut raw: Vec<String> = i18n::extract_from_args(std::env::args().collect());
-    // 拦截 help/-h/--help：打印当前语言的完整帮助（绕过 clap 的静态英文帮助）。
+    // Intercept help/-h/--help: print the full help in the active language (bypassing clap's static English help).
     let wants_help = raw.iter().skip(1).any(|a| a == "-h" || a == "--help")
         || raw.get(1).map(|a| a == "help").unwrap_or(false);
     if wants_help {
         print!("{}", i18n::help());
         return Ok(());
     }
-    // clap 从 argv[0] 开始解析；保持 argv[0] 不变。
+    // clap parses starting at argv[0]; keep argv[0] unchanged.
     if raw.is_empty() {
         raw.push("adb-rs".to_string());
     }
@@ -512,11 +512,11 @@ fn main() -> Result<()> {
                     crate::error!("server error: {e:#}");
                 }
             });
-            // 等待 `kill-server`；Ctrl-C 由系统默认处理（进程直接退出）。
+            // Wait for `kill-server`; Ctrl-C uses the default handler (the process exits directly).
             shutdown.wait();
             crate::info!("kill-server received, shutting down");
-            // server 线程在下一个轮询周期看到 shutdown 后自行退出；
-            // 主线程无需 join（进程退出会回收）。
+            // The server thread exits on its own after seeing shutdown on the next poll cycle;
+            // the main thread need not join (the process reaps it on exit).
             drop(server);
         }
         Commands::UsbTest => {
@@ -587,8 +587,8 @@ fn main() -> Result<()> {
             }
             drop(conn);
         }
-        // `emu` 直接连模拟器控制台（5554），不需要本地 server；
-        // 放在创建 client 之前，避免因 5037 被官方 adb 占用而无法使用。
+        // `emu` connects directly to the emulator console (5554) and needs no local server;
+        // handled before creating a client so it still works when port 5037 is taken by official adb.
         Commands::Emu { command } => command::emu::run(&command)?,
         Commands::Keygen { file } => command::extra::keygen(&file)?,
         Commands::Mdns { check } => {
@@ -609,7 +609,7 @@ fn main() -> Result<()> {
             match other {
                 Commands::Devices { long } => command::devices::run(&mut client, long)?,
                 Commands::Connect { target } => {
-                    // 官方 adb 对连接失败也是打印原因 + 退出 0。
+                    // Official adb also prints the reason and exits 0 on connection failure.
                     let (_, data) = client.host_command_raw(&format!("host:connect:{target}"))?;
                     print!("{}", String::from_utf8_lossy(&data));
                 }
@@ -636,7 +636,7 @@ fn main() -> Result<()> {
                         term,
                         cols,
                         rows,
-                        // --cols/--rows 隐含要 PTY（本实现的扩展），-T 可显式关闭。
+                        // --cols/--rows imply a PTY (an extension of this implementation); -T disables it explicitly.
                         pty: (pty || cols.is_some() || rows.is_some()) && !no_pty,
                         no_stdin,
                         no_exit_code,
@@ -746,7 +746,7 @@ fn main() -> Result<()> {
                 Commands::Screencap { output } => {
                     command::screencap::run(&mut client, cli.serial.as_deref(), output.as_deref())?
                 }
-                // Emu / Keygen 已在创建 client 之前处理。
+                // Emu / Keygen are handled before the client is created.
                 Commands::Emu { .. } => unreachable!(),
                 Commands::Keygen { .. } => unreachable!(),
                 Commands::Mdns { .. } => unreachable!(),
@@ -849,7 +849,7 @@ mod cli_tests {
 
     #[test]
     fn shell_passes_flags_through() {
-        // shell 之后的 -l 必须原样交给设备，而不是被本地解析。
+        // Anything after shell must be passed to the device verbatim, not parsed locally.
         let c = parse(&["shell", "ls", "-l", "/sdcard"]).unwrap();
         match c.command {
             Commands::Shell { command, .. } => {

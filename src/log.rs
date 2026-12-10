@@ -1,13 +1,13 @@
-//! 自实现日志（替代 `tracing` + `tracing-subscriber`）。
+//! Self-contained logging (replaces `tracing` + `tracing-subscriber`).
 //!
-//! 只有四档宏，输出到 stderr（不污染 `devices`/`shell` 等数据输出）。
-//! `--debug` 或 `RUST_LOG=debug` 打开 debug 级；其余级别始终输出。
+//! Only four macros; output goes to stderr so it never pollutes data output such as `devices`/`shell`.
+//! `--debug` or `RUST_LOG=debug` enables debug level; other levels are always emitted.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static DEBUG: AtomicBool = AtomicBool::new(false);
 
-/// 初始化日志级别。`--debug` 或环境变量 `RUST_LOG` 含 `debug` 时打开。
+/// Initialize the log level. Enabled by `--debug` or `RUST_LOG` containing `debug`.
 pub fn init(debug: bool) {
     let env = std::env::var("RUST_LOG").unwrap_or_default();
     DEBUG.store(
@@ -16,7 +16,7 @@ pub fn init(debug: bool) {
     );
 }
 
-/// 当前是否输出 debug 级日志。
+/// Whether debug-level logging is currently enabled.
 pub fn debug_enabled() -> bool {
     DEBUG.load(Ordering::Relaxed)
 }
@@ -51,7 +51,7 @@ macro_rules! error {
     }};
 }
 
-/// `bail!`：提前返回一条消息错误。
+/// `bail!`: return a message error early.
 #[macro_export]
 macro_rules! bail {
     ($($arg:tt)*) => {
@@ -59,7 +59,7 @@ macro_rules! bail {
     };
 }
 
-/// `anyhow!`：构造一条消息错误。
+/// `anyhow!`: construct a message error.
 #[macro_export]
 macro_rules! anyhow {
     ($($arg:tt)*) => {

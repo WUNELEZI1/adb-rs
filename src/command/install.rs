@@ -1,8 +1,8 @@
-//! `adb install` / `install-multiple` —— 推送 APK 后用 `pm install*` 安装。
+//! `adb install` / `install-multiple` -- push APKs and install via `pm install*`.
 //!
-//! 标志位与官方一一对应：`-r` 覆盖、`-d` 允许降级、`-g` 授予全部权限、
-//! `-t` 允许 test 包、`-s` 装到 sdcard、`--instant` 即时应用。
-//! `-l`（forward lock）在官方已废弃，这里接受但忽略。
+//! Flags map one-to-one to official adb: `-r` replace, `-d` allow downgrade, `-g` grant all
+//! permissions, `-t` allow test packages, `-s` install to sdcard, `--instant` for instant apps.
+//! `-l` (forward lock) is deprecated upstream; accepted and ignored here.
 
 use std::path::Path;
 
@@ -23,7 +23,7 @@ pub struct InstallOpts {
 }
 
 impl InstallOpts {
-    /// `pm install*` 的公共标志串（不含 `-S`）。
+    /// Common flag string for `pm install*` (without `-S`).
     fn pm_flags(&self) -> String {
         let mut f = String::new();
         if self.replace {
@@ -44,7 +44,7 @@ impl InstallOpts {
         if self.instant {
             f.push_str("--instant ");
         }
-        // `-l` 自 Android 6 起无效果，仅为 CLI 兼容保留。
+        // `-l` has had no effect since Android 6; kept only for CLI compatibility.
         let _ = self.forward_lock;
         f
     }
@@ -65,7 +65,7 @@ fn check_apk(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// 把 APK 推到 /data/local/tmp，返回远端路径。
+/// Push an APK to /data/local/tmp and return the remote path.
 fn push_apk(client: &mut AdbClient, serial: &str, apk: &str) -> Result<String> {
     check_apk(apk)?;
     let remote = format!("/data/local/tmp/{}", apk_name(apk));
@@ -103,8 +103,8 @@ pub fn run(
 
 /// `adb install-multiple [-lrtsdpg] [--instant] <apk>...`
 ///
-/// 使用 PackageManager 的会话式安装：`install-create` → `install-write`
-/// （每个分包一次，stdin 喂数据）→ `install-commit`。
+/// Session-based PackageManager install: `install-create` -> `install-write`
+/// (once per split, data fed over stdin) -> `install-commit`.
 pub fn run_multiple(
     client: &mut AdbClient,
     serial: Option<&str>,

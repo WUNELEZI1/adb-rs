@@ -9,8 +9,8 @@ use std::io::{Read, Write};
 use crate::protocol::push::SYNC_DATA_MAX;
 use crate::protocol::sync::{sync_read_exact, sync_read_header, sync_write};
 
-/// `sendrecv_v2` 拉取：`RCV2 <path>` + `RCV2 <flags>`，随后与 v1 相同的
-/// DATA/DONE 流（设备侧块大小仍是 64 KiB）。
+/// `sendrecv_v2` pull: `RCV2 <path>` + `RCV2 <flags>`, then the same DATA/DONE
+/// stream as v1 (the device-side chunk size stays 64 KiB).
 pub fn pull_file_v2<S: Read + Write + Unpin>(
     stream: &mut S,
     remote: &str,
@@ -18,7 +18,7 @@ pub fn pull_file_v2<S: Read + Write + Unpin>(
     on_progress: impl FnMut(u64),
 ) -> Result<()> {
     sync_write(stream, b"RCV2", remote.as_bytes())?;
-    // `sync_recv_v2 {id, flags}`：裸 8 字节，无长度字段。
+    // `sync_recv_v2 {id, flags}`: a bare 8 bytes with no length field.
     let mut head = Vec::with_capacity(8);
     head.extend_from_slice(b"RCV2");
     head.extend_from_slice(&0u32.to_le_bytes());
@@ -37,7 +37,7 @@ pub fn pull_file<S: Read + Write + Unpin>(
     recv_into_file(stream, local, on_progress)
 }
 
-/// 把 sync 的 DATA/DONE 流写入本地文件（v1/v2 共用）。
+/// Write the sync DATA/DONE stream into a local file (shared by v1/v2).
 fn recv_into_file<S: Read + Write + Unpin>(
     stream: &mut S,
     local: &Path,
@@ -48,9 +48,9 @@ fn recv_into_file<S: Read + Write + Unpin>(
         let (id, len) = sync_read_header(stream)?;
         match &id {
             b"DATA" => {
-                // 整条 DATA 载荷一次读入、一次写盘：设备侧块大小固定 64 KiB，
-                // 逐块 write 会产生上千次 syscall；合并后大幅减少（对字节流
-                // 内容无影响）。
+                // Read the whole DATA payload and write it to disk once: the device-side chunk is 64 KiB,
+                // so per-chunk writes would cause thousands of syscalls; batching cuts that sharply
+                // (byte-stream content is unaffected).
                 let mut remaining = len as usize;
                 let mut buf = Vec::with_capacity(remaining.min(SYNC_DATA_MAX * 16));
                 while remaining > 0 {

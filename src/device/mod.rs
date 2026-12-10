@@ -25,7 +25,7 @@ use crate::transport::usb_transport::UsbDevice;
 #[derive(Clone)]
 pub struct ManagedDevice {
     pub serial: String,
-    /// 与 AOSP `transport_id` 对应的自增编号（`devices -l` 输出）。
+    /// Auto-incrementing id matching AOSP `transport_id` (printed by `devices -l`).
     pub transport_id: u32,
     pub kind: ConnectionKind,
     pub state: DeviceState,
@@ -37,7 +37,7 @@ pub struct ManagedDevice {
 pub struct DeviceManager {
     inner: Arc<Mutex<HashMap<String, ManagedDevice>>>,
     auth: Arc<AuthKey>,
-    /// 下一个 `transport_id`（只增不减，与 adb 一致）。
+    /// Next `transport_id` (monotonic, matching adb).
     next_transport_id: Arc<std::sync::atomic::AtomicU32>,
     /// Notified whenever the device set changes (after each USB refresh /
     /// TCP connect / disconnect). `track-devices` and `wait-for-*` subscribe
@@ -289,7 +289,7 @@ impl DeviceManager {
                 if let Err(e) = dm.refresh_usb() {
                     warn!("usb refresh error: {e:#}");
                 }
-                // 分段休眠，便于及时响应 shutdown（每 100ms 检查一次）。
+                // Sleep in slices to stay responsive to shutdown (checked every 100 ms).
                 for _ in 0..30 {
                     if shutdown.is_set() {
                         return;
