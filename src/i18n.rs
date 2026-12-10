@@ -88,13 +88,10 @@ pub fn extract_from_args(args: Vec<String>) -> Vec<String> {
 /// The tool defaults to English regardless of the system locale; users opt in
 /// to another language explicitly via `--language` or `ADB_LANG`.
 pub fn detect_env() {
-    for var in ["ADB_LANG"] {
-        if let Ok(v) = std::env::var(var) {
-            let head = v.split(['.', '@']).next().unwrap_or("");
-            if let Some(l) = parse(head) {
-                set(l);
-                return;
-            }
+    if let Ok(v) = std::env::var("ADB_LANG") {
+        let head = v.split(['.', '@']).next().unwrap_or("");
+        if let Some(l) = parse(head) {
+            set(l);
         }
     }
 }
