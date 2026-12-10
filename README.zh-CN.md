@@ -2,6 +2,7 @@
 
 **纯 Rust 实现的自包含 ADB 客户端与 server —— 不依赖 `adb.exe`、不加载额外 DLL、无异步运行时。**
 
+[![CI](https://github.com/WUNELEZI1/adb-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/WUNELEZI1/adb-rs/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64-blue.svg)](#环境要求)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
