@@ -200,10 +200,16 @@ impl SubArgs {
 /// Only LZ4 is implemented: it is the one algorithm AOSP exposes through the same
 /// `SyncFlag` bit that a zero-dependency encoder can produce in this codebase.
 fn compression_flag(args: &SubArgs) -> crate::error::Result<bool> {
-    match args.value(&["-z", "--compress"]) {
-        None => Ok(false),
-        Some(v) if v.eq_ignore_ascii_case("lz4") => Ok(true),
-        Some(v) => crate::bail!("unsupported compression '{v}': only lz4 is available"),
+    let Some(v) = args.value(&["-z", "--compress"]) else {
+        if args.has(&["-z", "--compress"]) {
+            crate::bail!("-z requires an algorithm (only lz4 is available)");
+        }
+        return Ok(false);
+    };
+    match v.to_ascii_lowercase().as_str() {
+        // `any` lets AOSP pick; LZ4 is the only codec here, so it maps straight onto it.
+        "lz4" | "any" => Ok(true),
+        other => crate::bail!("unsupported compression '{other}': only lz4 is available"),
     }
 }
 
