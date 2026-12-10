@@ -162,6 +162,73 @@ pub fn push_dir<S: Read + Write + Unpin>(stream: &mut S, remote: &str) -> Result
     read_terminal_status(stream)
 }
 
+/// Flags understood by `sync_send_v2` / `sync_recv_v2` (AOSP `SyncFlag`).
+pub const SYNC_FLAG_LZ4: u32 = 2;
+
+/// `sendrecv_v2` push with LZ4 compression (`-z lz4`).
+///
+/// The whole file becomes a single LZ4 frame; frame bytes are sliced into
+/// `DATA` messages at 64 KiB, exactly where the uncompressed path slices
+/// plaintext. The device decodes the stream incrementally, so slice boundaries
+/// never have to line up with frame blocks.
+pub fn push_file_v2_lz4<S: Read + Write + Unpin>(
+    stream: &mut S,
+    local: &Path,
+    remote: &str,
+    mut on_progress: impl FnMut(u64),
+) -> Result<()> {
+    let meta = std::fs::metadata(local).context("stat local file")?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let mut head = Vec::new();
+    append_sync(&mut head, b"SND2", remote.as_bytes());
+    head.extend_from_slice(b"SND2");
+    head.extend_from_slice(&0o100644u32.to_le_bytes());
+    head.extend_from_slice(&SYNC_FLAG_LZ4.to_le_bytes());
+    stream.write_all(&head)?;
+
+    let mut enc = crate::protocol::lz4::FrameEncoder::new();
+    let mut wire = Vec::with_capacity(SYNC_DATA_V2_MAX + SYNC_DATA_MAX);
+    wire.extend_from_slice(enc.header());
+
+    let mut file = File::open(local)?;
+    let mut buf = vec![0u8; SYNC_DATA_V2_MAX];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        enc.push(&buf[..n], &mut wire);
+        on_progress(n as u64);
+        if wire.len() >= SYNC_DATA_V2_MAX {
+            flush_compressed(stream, &mut wire)?;
+        }
+    }
+    enc.finish(&mut wire);
+    flush_compressed(stream, &mut wire)?;
+    send_done(stream, mtime as u32)?;
+    read_terminal_status(stream)
+}
+
+/// Emit buffered frame bytes as a batch of `DATA` messages and clear the buffer.
+fn flush_compressed<S: Write + Unpin>(stream: &mut S, wire: &mut Vec<u8>) -> Result<()> {
+    if wire.is_empty() {
+        return Ok(());
+    }
+    let mut batch = Vec::with_capacity(wire.len() + 8 * (wire.len() / SYNC_DATA_MAX + 1));
+    for piece in wire.chunks(SYNC_DATA_MAX) {
+        append_sync(&mut batch, b"DATA", piece);
+    }
+    stream.write_all(&batch)?;
+    wire.clear();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,4 +319,57 @@ mod tests {
         push_dir(&mut client, "/data/local/tmp/newdir").unwrap();
         dev_task.join().unwrap();
     }
+    /// Wire-level `-z lz4` push: SND2 flags, frame slicing into DATA, DONE.
+    #[test]
+    fn push_v2_lz4_wire_roundtrip() {
+        use crate::protocol::lz4::FrameDecoder;
+
+        let dir = std::env::temp_dir().join("adb-rs-lz4-push");
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = dir.join("blob.bin");
+        let data: Vec<u8> = (0..300_000usize).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&local, &data).unwrap();
+
+        let expected = data.clone();
+        let (mut client, mut dev) = crate::rt::duplex(1 << 20);
+        let dev_task = std::thread::spawn(move || {
+            let mut h = [0u8; 8];
+            dev.read_exact(&mut h).unwrap();
+            assert_eq!(&h[0..4], b"SND2");
+            let len = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut path = vec![0u8; len];
+            dev.read_exact(&mut path).unwrap();
+            assert_eq!(&path, b"/data/local/tmp/blob.bin");
+
+            let mut setup = [0u8; 12];
+            dev.read_exact(&mut setup).unwrap();
+            assert_eq!(&setup[0..4], b"SND2");
+            assert_eq!(u32::from_le_bytes(setup[4..8].try_into().unwrap()), 0o100644);
+            assert_eq!(u32::from_le_bytes(setup[8..12].try_into().unwrap()), SYNC_FLAG_LZ4);
+
+            let mut dec = FrameDecoder::new();
+            let mut plain = Vec::new();
+            loop {
+                let mut hdr = [0u8; 8];
+                dev.read_exact(&mut hdr).unwrap();
+                let size = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
+                if &hdr[0..4] == b"DATA" {
+                    let mut payload = vec![0u8; size];
+                    dev.read_exact(&mut payload).unwrap();
+                    dec.push(&payload, &mut plain).unwrap();
+                } else if &hdr[0..4] == b"DONE" {
+                    break;
+                } else {
+                    panic!("unexpected sync id {:?}", String::from_utf8_lossy(&hdr[0..4]));
+                }
+            }
+            assert!(dec.is_finished(), "frame end mark missing");
+            assert_eq!(plain, expected);
+            dev.write_all(b"OKAY\x00\x00\x00\x00").unwrap();
+        });
+
+        push_file_v2_lz4(&mut client, &local, "/data/local/tmp/blob.bin", |_| {}).unwrap();
+        dev_task.join().unwrap();
+    }
+
 }

@@ -63,11 +63,13 @@ pub enum Commands {
         locals: Vec<String>,
         remote: String,
         sync: bool,
+        compress: bool,
     },
     Pull {
         remotes: Vec<String>,
         local: String,
         preserve: bool,
+        compress: bool,
     },
     Sync {
         list: bool,
@@ -171,7 +173,7 @@ pub enum Commands {
 }
 
 /// Options that consume the following token as their value.
-const VALUE_OPTIONS: &[&str] = &["--term", "--cols", "--rows", "--timeout", "--remove", "-e"];
+const VALUE_OPTIONS: &[&str] = &["--term", "--cols", "--rows", "--timeout", "--remove", "-e", "-z", "--compress"];
 
 struct SubArgs {
     positional: Vec<String>,
@@ -190,6 +192,18 @@ impl SubArgs {
             .iter()
             .find(|(k, _)| names.contains(&k.as_str()))
             .and_then(|(_, v)| v.clone())
+    }
+}
+
+/// Map `-z <algo>` / `--compress <algo>` onto the compression switch.
+///
+/// Only LZ4 is implemented: it is the one algorithm AOSP exposes through the same
+/// `SyncFlag` bit that a zero-dependency encoder can produce in this codebase.
+fn compression_flag(args: &SubArgs) -> crate::error::Result<bool> {
+    match args.value(&["-z", "--compress"]) {
+        None => Ok(false),
+        Some(v) if v.eq_ignore_ascii_case("lz4") => Ok(true),
+        Some(v) => crate::bail!("unsupported compression '{v}': only lz4 is available"),
     }
 }
 
@@ -223,7 +237,15 @@ fn split_sub_args(rest: &[String]) -> SubArgs {
             continue;
         }
         if !passthrough && a.starts_with('-') && a.len() > 1 && a != "-" {
-            out.options.push((a.clone(), None));
+            // Short options that take a value must consume the next token, otherwise
+            // `push -z lz4` would leave `lz4` behind as a positional path.
+            if VALUE_OPTIONS.contains(&a.as_str()) {
+                let v = rest.get(i + 1).cloned();
+                out.options.push((a.clone(), v));
+                i += 1;
+            } else {
+                out.options.push((a.clone(), None));
+            }
             i += 1;
             continue;
         }
@@ -335,6 +357,7 @@ fn parse_cli(raw: &[String]) -> Result<Cli> {
                 locals: locals.to_vec(),
                 remote: rest[0].clone(),
                 sync: args.has(&["--sync"]),
+                compress: compression_flag(&args)?,
             }
         }
         "pull" => {
@@ -346,6 +369,7 @@ fn parse_cli(raw: &[String]) -> Result<Cli> {
                 remotes: remotes.to_vec(),
                 local: rest[0].clone(),
                 preserve: args.has(&["-a"]),
+                compress: compression_flag(&args)?,
             }
         }
         "sync" => Commands::Sync {
@@ -647,17 +671,19 @@ fn main() -> Result<()> {
                     locals,
                     remote,
                     sync,
+                    compress,
                 } => command::push::run(
                     &mut client,
                     cli.serial.as_deref(),
                     &locals,
                     &remote,
-                    command::push::PushOpts { sync },
+                    command::push::PushOpts { sync, compress },
                 )?,
                 Commands::Pull {
                     remotes,
                     local,
                     preserve,
+                    compress,
                 } => command::pull::run(
                     &mut client,
                     cli.serial.as_deref(),
@@ -665,6 +691,7 @@ fn main() -> Result<()> {
                     &local,
                     command::pull::PullOpts {
                         preserve_times: preserve,
+                        compress,
                     },
                 )?,
                 Commands::Sync { list, partitions } => {

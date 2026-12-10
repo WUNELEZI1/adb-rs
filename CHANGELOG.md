@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- LZ4 compression for `push`/`pull` (`-z lz4`): a self-contained LZ4 frame encoder/decoder
+  (no new crates), negotiated through `sendrecv_v2_lz4` and the `SyncFlag` bits.
 - `ls_v2` (`LIS2`/`DNT2`) with feature gating; recursive pulls reuse DENT2 metadata.
 - `backup` / `restore` commands with wire-compatible service strings.
 - USB real-device verification checklist (`docs/usb-real-device-checklist.md`).

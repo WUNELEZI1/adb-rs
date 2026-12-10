@@ -9,13 +9,15 @@ use crate::client::AdbClient;
 use crate::command::push::SyncCaps;
 use crate::command::resolve_serial;
 use crate::error::Result;
-use crate::protocol::pull::{pull_file, pull_file_v2};
+use crate::protocol::pull::{pull_file, pull_file_v2, pull_file_v2_lz4};
 use crate::protocol::sync::{FileStat, sync_quit};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PullOpts {
     /// `-a`: preserve file timestamps.
     pub preserve_times: bool,
+    /// Negotiate LZ4 compression on `sendrecv_v2` when the device advertises it.
+    pub compress: bool,
 }
 
 pub fn run(
@@ -100,7 +102,11 @@ fn pull_recursive<S: std::io::Read + std::io::Write + Unpin>(
             std::fs::create_dir_all(parent)?;
         }
         if caps.sendrecv_v2 && stat.size > 64 * 1024 {
-            pull_file_v2(stream, remote, local, |n| *total += n)?;
+            if opts.compress && caps.sendrecv_v2_lz4 {
+                pull_file_v2_lz4(stream, remote, local, |n| *total += n)?;
+            } else {
+                pull_file_v2(stream, remote, local, |n| *total += n)?;
+            }
         } else {
             pull_file(stream, remote, local, |n| *total += n)?;
         }
