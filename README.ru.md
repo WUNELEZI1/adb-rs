@@ -1,0 +1,175 @@
+# adb-rs
+
+**Самодостаточный клиент и сервер ADB на чистом Rust — без `adb.exe`, без DLL и без асинхронного рантайма.**
+
+[![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64-blue.svg)](#требования)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#зависимости)
+
+**Языки:** [English](README.md) · [简体中文](README.zh-CN.md) · Русский
+
+---
+
+## Зачем нужен adb-rs
+
+`adb-rs` сам реализует проводной протокол ADB: он не вызывает `adb.exe` от Google и не
+линкуется с `AdbWinApi.dll` или `libusb`. Это один исполняемый файл (~1 МБ), который
+собирается и работает офлайн благодаря зафиксированным (vendored) зависимостям.
+
+Проект создан для случаев, когда поведение ADB должно быть **точно таким же**, как у
+официального инструмента, — с проверкой кадр за кадром, а не «примерно похоже»:
+
+- **Совпадение на уровне протокола.** 24-байтовый заголовок, CNXN/AUTH/OPEN/OKAY/FAIL/WRTE/CLSE,
+  семантика `A_VERSION_SKIP_CHECKSUM` и AOSP-контрольная сумма **суммой байтов** `data_check`
+  (а не CRC-32), которую проверяет старый adbd.
+- **Согласование возможностей.** `shell_v2`, `stat_v2`, `sendrecv_v2` и `ls_v2` используются
+  только если устройство их объявляет; Android 5.0 автоматически переключается на сервисы v1.
+- **Сопряжение по Wi-Fi.** Полная реализация `pair`: TLS 1.3 + SPAKE2 (edwards25519) +
+  AES-128-GCM, включая метку экспортёра BoringSSL `"adb-label\0"`, на которой ошибаются
+  большинство переписанных реализаций.
+
+## Возможности
+
+| Область | Что реализовано |
+| --- | --- |
+| Транспорт | USB через WinUSB/`androidusb.sys` (собственные FFI-объявления) и ADB поверх TCP |
+| Протокол | CNXN/AUTH/OPEN/WRTE/OKAY/CLSE/FAIL, host-сервисы, forward и reverse |
+| Передача файлов | SYNC v1 и v2 (`sendrecv_v2`, `stat_v2`), рекурсивные push/pull, `--sync`, `-a` |
+| Shell | `shell_v2` с разделением stdout/stderr и кодами возврата, PTY, передача stdin |
+| Сопряжение | Android 11+ `pair` через TLS 1.3 + SPAKE2 + AES-128-GCM |
+| Обнаружение | `mdns check` / `mdns services` (mDNS PTR/SRV/A) |
+| Локализация | По умолчанию английский; `--language` / `ADB_LANG` для zh-CN, fr, ru, es, ar |
+| Дополнительно | `backup`/`restore`, `install-multiple`, `bugreport`, `sideload`, `keygen`, `emu` |
+
+## Быстрый старт
+
+```bat
+:: список устройств (USB и TCP)
+adb-rs.exe devices -l
+
+:: shell, отправка и получение файлов
+adb-rs.exe -s <serial> shell "getprop ro.build.version.release"
+adb-rs.exe -s <serial> push .\app.apk /data/local/tmp/app.apk
+adb-rs.exe -s <serial> pull /data/local/tmp/log.txt .\log.txt
+
+:: отладка по Wi-Fi: сопряжение, затем подключение
+adb-rs.exe pair 192.168.1.42:37123
+adb-rs.exe connect 192.168.1.42:5555
+```
+
+## Команды
+
+```
+devices [-l]                список устройств (-l: product/model/device/transport_id)
+connect <host:port>         подключиться к TCP-устройству
+disconnect [host:port]      отключить одно или все TCP-устройства
+shell [cmd...]              интерактивный shell или одна команда (shell v2)
+push <local> <remote>       отправить файлы или каталоги
+pull <remote> <local>       получить файлы или каталоги
+install [-rdsg] [--instant] <apk>
+install-multiple <apk>...   установка split-APK
+uninstall [-k] <pkg>
+bugreport [path]            сформировать и забрать отчёт
+sync [-l] [partition...]    отправить разделы из $ANDROID_PRODUCT_OUT
+logcat / screencap / ls / jdwp
+forward / reverse           проброс портов (list/remove/remove-all)
+usb / reconnect / attach / detach
+remount / disable-verity / enable-verity
+keygen <file>               создать пару ключей ADB
+mdns check|services         обнаружение отладки по Wi-Fi
+pair <host:port> [code]     сопряжение по Wi-Fi
+sideload <zip>
+root / unroot / reboot [mode] / tcpip <port>
+emu <cmd>                   консоль эмулятора
+wait-for-device [kind]      ждать подключения (device|usb|local)
+backup / restore            устаревшее резервное копирование (Android 12+)
+start-server / kill-server
+```
+
+Полный список — `adb-rs.exe --help` (на активном языке).
+
+## Архитектура
+
+```
++-----------+      протокол host (5037)      +-------------+      протокол ADB      +--------+
+|  adb-rs   | <---------------------------> | adb-rs      | <-------------------> | adbd   |
+|  клиент   |                                | сервер      |   USB / TCP           | уст-во |
++-----------+                                +-------------+                       +--------+
+                                                   |
+                                        transport-actor на устройство
+                                        (одна очередь событий, sync-рантайм)
+```
+
+- `src/rt.rs` — синхронный рантайм (~260 строк, `Mutex + Condvar`): ограниченный mpsc,
+  oneshot, `Notify`, двунаправленные каналы. Полностью заменяет tokio.
+- `src/winapi.rs` — рукописные FFI Win32 с проверками раскладки на этапе компиляции (x86/x64).
+- `src/transport/` — кадрирование ADB, рукопожатие, согласование возможностей, мультиплексирование.
+- `src/server/` — диспетчер host-сервисов, forward/reverse, разбор `host-serial:`.
+- `src/protocol/` — SYNC v1/v2, кадры shell v2, push/pull, exec.
+- `src/pair/` — TLS 1.3, SPAKE2, X.509, пакеты сопряжения.
+
+## Совместимость с AOSP adb
+
+Все расхождения находились и устранялись путём захвата реальных байтов официального adb и их
+воспроизведения, а не догадок. Главное:
+
+- `data_check` — это **сумма байтов**, а не CRC-32. Старый adbd (API < 30) её проверяет;
+  CRC-32 приводил к молчаливому провалу рукопожатия. Исправлено и закреплено тестом.
+- `shell,v2:` отклоняется с `CLSE` на устройствах без `shell_v2`; теперь выполняется
+  откат к `shell:`.
+- `ls_v2` использует `LIS2`/`DNT2` с фиксированным заголовком **72 байта**, а не 68.
+- Сервисные строки `backup`/`restore` — `backup: '-all' '-apk'` и `restore:` (не base64).
+- Хеши файлов при передаче совпадают с официальным инструментом.
+
+Проверено на эмуляторах API 21/27/30/36 и реальном adbd: матрица из 63 команд совпадает,
+хеши файлов совпадают, вывод `ls` побайтно идентичен.
+
+## Требования
+
+- Windows 10/11, x86 или x64. Для USB интерфейс ADB устройства должен быть привязан к WinUSB
+  (обычная ситуация при включённой отладке по USB).
+- Никаких DLL, кроме системных библиотек Windows.
+
+## Сборка
+
+```bash
+# офлайн-сборка; зависимости зафиксированы (vendored)
+export RUSTUP_HOME=<workdir>/.rustup CARGO_HOME=<workdir>/.cargo
+cargo +nightly build --release --target x86_64-pc-windows-gnu --offline
+cargo +nightly build --release --target i686-pc-windows-gnu  --offline
+```
+
+### Зависимости
+
+Всего восемь crate'ов, только криптография на чистом Rust (`rsa`, `pkcs1`, `pkcs8`,
+`crypto-bigint`, `sha1`, `sha2`, `hmac`, `rand`) — без C-тулчейна, OpenSSL и асинхронного
+рантайма. Всё остальное (разбор CLI, ошибки, логирование, hex, FFI, каналы, протокол)
+реализовано в этом репозитории.
+
+## Тестирование
+
+```bash
+cargo +nightly fmt --all -- --check
+cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 88 тестов
+```
+
+Дифференциальные скрипты находятся в `scripts/` (`compare-matrix.py`, `cross_version.py`,
+`extreme2.py`, `pair_e2e.sh`): они запускают официальный adb и adb-rs на одном устройстве
+и сравнивают вывод.
+
+## Известные ограничения
+
+- Сжатие `-z`/`-Z` (brotli/lz4/zstd) намеренно не реализовано: флаги `sendrecv_v2` всегда 0.
+  Это позволяет сохранить всего восемь зависимостей.
+- Строка `total` в `adb ls -l` вычисляется по байтам; `st_blocks` недоступен через SYNC v1.
+- `backup`/`restore` сохранены для совместимости команд, но в Android 12+ они устарели и
+  требуют подтверждения на экране устройства (тайм-аут 10 с).
+- Реальная передача по USB требует настоящего Windows-хоста; Wine покрывает перечисление
+  и полный путь через TCP.
+- adb-rs и официальный adb занимают `127.0.0.1:5037`; запускайте их по очереди.
+
+## Лицензия
+
+MIT — см. [LICENSE](LICENSE).
