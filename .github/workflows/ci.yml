@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt / clippy / test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nightly toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt, clippy
+
+      - name: Format
+        run: cargo +nightly fmt --all -- --check
+
+      - name: Clippy
+        run: cargo +nightly clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo +nightly test --target x86_64-unknown-linux-gnu -- --nocapture
+
+  windows-build:
+    name: windows x64 / x86 build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nightly toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: x86_64-pc-windows-gnu, i686-pc-windows-gnu
+
+      - name: Build x86_64
+        run: cargo +nightly build --release --target x86_64-pc-windows-gnu --offline
+
+      - name: Build i686
+        run: cargo +nightly build --release --target i686-pc-windows-gnu --offline
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: adb-rs-windows
+          path: |
+            target/x86_64-pc-windows-gnu/release/adb-rs.exe
+            target/i686-pc-windows-gnu/release/adb-rs.exe
