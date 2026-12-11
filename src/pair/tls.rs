@@ -15,14 +15,13 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes128Gcm, Nonce};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use rsa::RsaPrivateKey;
 use rsa::pss::SigningKey as PssSigningKey;
 use rsa::signature::{RandomizedSigner, SignatureEncoding};
 use sha2::{Digest, Sha256};
 
+use crate::crypto::aes_gcm::Aes128Gcm;
 use crate::error::{Context, Result};
 
 const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
@@ -291,20 +290,12 @@ impl TlsClient {
         let mut plain = content.to_vec();
         plain.push(inner_type);
         let nonce = make_nonce(&self.client_iv, self.client_seq);
-        let cipher = Aes128Gcm::new_from_slice(&self.client_key).expect("16-byte key");
+        let cipher = Aes128Gcm::new(&self.client_key);
         // TLS 1.3 AEAD **AAD is the 5-byte record header** (RFC 8446 §5.2);
         // an empty AAD makes the peer report InvalidTag.
         let ct_len = plain.len() + 16;
         let aad = [23u8, 0x03, 0x03, (ct_len >> 8) as u8, ct_len as u8];
-        let ct = cipher
-            .encrypt(
-                &Nonce::from(nonce),
-                Payload {
-                    msg: plain.as_slice(),
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| crate::anyhow!("TLS: record encryption failed"))?;
+        let ct = cipher.encrypt(&nonce, &aad, &plain);
         self.client_seq += 1;
 
         let mut rec = Vec::with_capacity(ct.len() + 5);
@@ -348,17 +339,11 @@ impl TlsClient {
             }),
             23 => {
                 let nonce = make_nonce(&self.server_iv, self.server_seq);
-                let cipher = Aes128Gcm::new_from_slice(&self.server_key).expect("16-byte key");
+                let cipher = Aes128Gcm::new(&self.server_key);
                 let aad = [hdr[0], hdr[1], hdr[2], hdr[3], hdr[4]];
-                let mut pt = cipher
-                    .decrypt(
-                        &Nonce::from(nonce),
-                        Payload {
-                            msg: payload.as_slice(),
-                            aad: &aad,
-                        },
-                    )
-                    .map_err(|_| crate::anyhow!("TLS: record decryption failed (key mismatch)"))?;
+                let mut pt = cipher.decrypt(&nonce, &aad, &payload).ok_or_else(|| {
+                    crate::anyhow!("TLS: record decryption failed (key mismatch)")
+                })?;
                 self.server_seq += 1;
                 // inner = content || type [|| zeros]
                 //
