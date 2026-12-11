@@ -1,0 +1,46 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: build and publish
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        # actions/checkout cannot take a 64-character SHA as a ref on this
+        # repository, so clone explicitly.
+        run: git clone --depth 1 "https://github.com/${{ github.repository }}.git" .
+
+      - name: Install nightly toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: i686-pc-windows-msvc
+
+      - name: Build x86_64
+        run: cargo +nightly build --release --offline
+
+      - name: Build i686
+        run: cargo +nightly build --release --target i686-pc-windows-msvc --offline
+
+      - name: Stage binaries and checksums
+        shell: pwsh
+        run: |
+          Copy-Item target/release/adb-rs.exe adb-rs-x64.exe
+          Copy-Item target/i686-pc-windows-msvc/release/adb-rs.exe adb-rs-x86.exe
+          $sums = Get-FileHash adb-rs-x64.exe, adb-rs-x86.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $($_.Path | Split-Path -Leaf)" }
+          $sums | Set-Content -Encoding ascii SHA256SUMS.txt
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "${{ github.ref_name }}"
+          adb-rs-x64.exe adb-rs-x86.exe SHA256SUMS.txt
+          --generate-notes --verify-tag
