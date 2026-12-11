@@ -147,7 +147,10 @@ mod tests {
             let mut setup = [0u8; 8];
             dev.read_exact(&mut setup).unwrap();
             assert_eq!(&setup[0..4], b"RCV2");
-            assert_eq!(u32::from_le_bytes(setup[4..8].try_into().unwrap()), SYNC_FLAG_LZ4);
+            assert_eq!(
+                u32::from_le_bytes(setup[4..8].try_into().unwrap()),
+                SYNC_FLAG_LZ4
+            );
 
             let mut enc = FrameEncoder::new();
             let mut wire = Vec::new();

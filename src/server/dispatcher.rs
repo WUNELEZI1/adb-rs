@@ -47,11 +47,8 @@ pub fn handle_connection(
     manager: DeviceManager,
     shutdown: Arc<Notify>,
 ) -> Result<()> {
-    loop {
-        let msg = match read_local_message(&mut stream) {
-            Ok(m) => m,
-            Err(_) => break, // client disconnected
-        };
+    // A closed connection is the normal exit: the client went away.
+    while let Ok(msg) = read_local_message(&mut stream) {
         let service = String::from_utf8_lossy(&msg).to_string();
         debug!("host command: {service}");
 

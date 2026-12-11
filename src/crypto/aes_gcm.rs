@@ -190,8 +190,7 @@ impl Aes128Gcm {
         let mut g = GHash::new(h);
         g.update(aad);
         g.update(ct);
-        let lengths =
-            ((aad.len() as u64 * 8) as u128) << 64 | (ct.len() as u64 * 8) as u128;
+        let lengths = ((aad.len() as u64 * 8) as u128) << 64 | (ct.len() as u64 * 8) as u128;
         g.update(&lengths.to_be_bytes());
         let s = g.finish().to_be_bytes();
         let mask = self.encrypt_block(*j0);
@@ -303,20 +302,16 @@ mod tests {
     fn gcm_tc3_64_bytes() {
         let cipher = Aes128Gcm::new(&hex("feffe9928665731c6d6a8f9467308308"));
         let nonce: [u8; 12] = hex("cafebabefacedbaddecaf888").try_into().unwrap();
-        let pt = hex(
-            "d9313225f88406e5a55909c5aff5269a\
+        let pt = hex("d9313225f88406e5a55909c5aff5269a\
              86a7a9531534f7da2e4c303d8a318a72\
              1c3c0c95956809532fcf0e2449a6b525\
-             b16aedf5aa0de657ba637b391aafd255",
-        );
+             b16aedf5aa0de657ba637b391aafd255");
         let out = cipher.encrypt(&nonce, &[], &pt);
-        let expected = hex(
-            "42831ec2217774244b7221b784d0d49c\
+        let expected = hex("42831ec2217774244b7221b784d0d49c\
              e3aa212f2c02a4e035c17e2329aca12e\
              21d514b25466931c7d8f6a5aac84aa05\
              1ba30b396a0aac973d58e091473f5985\
-             4d5c2af327cd64a62cf35abd2ba6fab4",
-        );
+             4d5c2af327cd64a62cf35abd2ba6fab4");
         assert_eq!(out, expected);
     }
 
@@ -326,20 +321,16 @@ mod tests {
         let cipher = Aes128Gcm::new(&hex("feffe9928665731c6d6a8f9467308308"));
         let nonce: [u8; 12] = hex("cafebabefacedbaddecaf888").try_into().unwrap();
         let aad = hex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
-        let pt = hex(
-            "d9313225f88406e5a55909c5aff5269a\
+        let pt = hex("d9313225f88406e5a55909c5aff5269a\
              86a7a9531534f7da2e4c303d8a318a72\
              1c3c0c95956809532fcf0e2449a6b525\
-             b16aedf5aa0de657ba637b39",
-        );
+             b16aedf5aa0de657ba637b39");
         let out = cipher.encrypt(&nonce, &aad, &pt);
-        let expected = hex(
-            "42831ec2217774244b7221b784d0d49c\
+        let expected = hex("42831ec2217774244b7221b784d0d49c\
              e3aa212f2c02a4e035c17e2329aca12e\
              21d514b25466931c7d8f6a5aac84aa05\
              1ba30b396a0aac973d58e091\
-             5bc94fbc3221a5db94fae95ae7121a47",
-        );
+             5bc94fbc3221a5db94fae95ae7121a47");
         assert_eq!(out, expected);
     }
 
@@ -349,10 +340,7 @@ mod tests {
         let nonce = [7u8; 12];
         let pt = b"the quick brown fox jumps over the lazy dog";
         let ct = cipher.encrypt(&nonce, b"header", pt);
-        assert_eq!(
-            cipher.decrypt(&nonce, b"header", &ct).unwrap(),
-            pt.to_vec()
-        );
+        assert_eq!(cipher.decrypt(&nonce, b"header", &ct).unwrap(), pt.to_vec());
         // Wrong AAD, wrong nonce, and a flipped tag bit must all fail.
         assert!(cipher.decrypt(&nonce, b"other", &ct).is_none());
         assert!(cipher.decrypt(&[8u8; 12], b"header", &ct).is_none());
@@ -395,5 +383,4 @@ mod tests {
         let cipher = Aes128Gcm::new(&key);
         assert_eq!(cipher.decrypt(&nonce, &aad, &ct).unwrap(), pt);
     }
-
 }

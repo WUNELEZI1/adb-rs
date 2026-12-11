@@ -14,7 +14,6 @@
 //! fixed 8192-byte `PeerInfo` (type + data[8191]); the key is derived via
 //! HKDF-SHA256 from the 64 bytes exported by SPAKE2.
 
-
 use crate::crypto::aes_gcm::Aes128Gcm;
 use crate::error::Result;
 
@@ -118,9 +117,12 @@ impl PairingCipher {
 
     pub fn decrypt(&mut self, cipher_text: &[u8]) -> Result<Vec<u8>> {
         let nonce = Self::nonce(self.dec_seq);
-        let pt = self.cipher.decrypt(&nonce, &[], cipher_text).ok_or_else(|| {
-            crate::anyhow!("pairing message decryption failed (wrong pairing code?)")
-        })?;
+        let pt = self
+            .cipher
+            .decrypt(&nonce, &[], cipher_text)
+            .ok_or_else(|| {
+                crate::anyhow!("pairing message decryption failed (wrong pairing code?)")
+            })?;
         self.dec_seq += 1;
         Ok(pt)
     }

@@ -137,6 +137,12 @@ matrix matches, file hashes match, and `ls` output is byte-identical.
 ```bash
 # offline build; dependencies are vendored
 export RUSTUP_HOME=<workdir>/.rustup CARGO_HOME=<workdir>/.cargo
+
+# Release targets (MSVC; no MinGW toolchain needed)
+cargo +nightly build --release --target x86_64-pc-windows-msvc --offline
+cargo +nightly build --release --target i686-pc-windows-msvc  --offline
+
+# GNU targets, only used to run the test suite under wine from Linux
 cargo +nightly build --release --target x86_64-pc-windows-gnu --offline
 cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 ```
@@ -154,7 +160,7 @@ too.
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 88 tests
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 111 tests
 ```
 
 Differential scripts live in `scripts/` (`compare-matrix.py`, `cross_version.py`, `extreme2.py`,

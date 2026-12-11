@@ -174,7 +174,16 @@ pub enum Commands {
 }
 
 /// Options that consume the following token as their value.
-const VALUE_OPTIONS: &[&str] = &["--term", "--cols", "--rows", "--timeout", "--remove", "-e", "-z", "--compress"];
+const VALUE_OPTIONS: &[&str] = &[
+    "--term",
+    "--cols",
+    "--rows",
+    "--timeout",
+    "--remove",
+    "-e",
+    "-z",
+    "--compress",
+];
 
 struct SubArgs {
     positional: Vec<String>,
@@ -357,7 +366,7 @@ fn parse_cli(raw: &[String]) -> Result<Cli> {
         },
         "push" => {
             if p.len() < 2 {
-                crate::bail!("usage: adb-rs push [--sync] LOCAL... REMOTE");
+                crate::bail!("usage: adb-rs push [--sync] [-z lz4] LOCAL... REMOTE");
             }
             let (locals, rest) = p.split_at(p.len() - 1);
             Commands::Push {
@@ -369,7 +378,7 @@ fn parse_cli(raw: &[String]) -> Result<Cli> {
         }
         "pull" => {
             if p.len() < 2 {
-                crate::bail!("usage: adb-rs pull [-a] REMOTE... LOCAL");
+                crate::bail!("usage: adb-rs pull [-a] [-z lz4] REMOTE... LOCAL");
             }
             let (remotes, rest) = p.split_at(p.len() - 1);
             Commands::Pull {

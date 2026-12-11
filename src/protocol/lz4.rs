@@ -44,9 +44,18 @@ pub fn xxh32(data: &[u8]) -> u32 {
         let mut v4 = 0u32.wrapping_sub(P1);
         while p + 16 <= len {
             v1 = round32(v1, u32::from_le_bytes(data[p..p + 4].try_into().unwrap()));
-            v2 = round32(v2, u32::from_le_bytes(data[p + 4..p + 8].try_into().unwrap()));
-            v3 = round32(v3, u32::from_le_bytes(data[p + 8..p + 12].try_into().unwrap()));
-            v4 = round32(v4, u32::from_le_bytes(data[p + 12..p + 16].try_into().unwrap()));
+            v2 = round32(
+                v2,
+                u32::from_le_bytes(data[p + 4..p + 8].try_into().unwrap()),
+            );
+            v3 = round32(
+                v3,
+                u32::from_le_bytes(data[p + 8..p + 12].try_into().unwrap()),
+            );
+            v4 = round32(
+                v4,
+                u32::from_le_bytes(data[p + 12..p + 16].try_into().unwrap()),
+            );
             p += 16;
         }
         v1.rotate_left(1)
@@ -58,9 +67,7 @@ pub fn xxh32(data: &[u8]) -> u32 {
     };
     h = h.wrapping_add(len as u32);
     while p + 4 <= len {
-        h = h.wrapping_add(
-            u32::from_le_bytes(data[p..p + 4].try_into().unwrap()).wrapping_mul(P3),
-        );
+        h = h.wrapping_add(u32::from_le_bytes(data[p..p + 4].try_into().unwrap()).wrapping_mul(P3));
         h = h.rotate_left(17).wrapping_mul(P4);
         p += 4;
     }
@@ -173,7 +180,11 @@ pub fn compress_block(src: &[u8]) -> Vec<u8> {
 
 /// Decompress one bare block into `out`, whose existing content is the history
 /// window and therefore a legal match source (linked-block mode).
-fn decode_block_into(src: &[u8], out: &mut Vec<u8>) -> Result<()> {
+///
+/// `limit` caps the total output length. A hostile peer controls both the match
+/// lengths and the repeat counts, so without a cap a few hundred bytes can expand
+/// into gigabytes (a classic decompression bomb).
+fn decode_block_into(src: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<()> {
     let mut ip = 0usize;
     loop {
         if ip >= src.len() {
@@ -201,6 +212,9 @@ fn decode_block_into(src: &[u8], out: &mut Vec<u8>) -> Result<()> {
         if lit_end > src.len() {
             return Err(Error::msg("LZ4: literals run past block end"));
         }
+        if out.len() + lit > limit {
+            return Err(Error::msg("LZ4: block expands past its declared size"));
+        }
         out.extend_from_slice(&src[ip..lit_end]);
         ip = lit_end;
 
@@ -227,6 +241,9 @@ fn decode_block_into(src: &[u8], out: &mut Vec<u8>) -> Result<()> {
                     break;
                 }
             }
+        }
+        if out.len() + mlen > limit {
+            return Err(Error::msg("LZ4: block expands past its declared size"));
         }
         // Block copy instead of byte-at-a-time: matches inside the window can overlap
         // the write cursor, so grow the copied region geometrically when they do.
@@ -376,7 +393,7 @@ impl FrameDecoder {
             } else {
                 let mut combined = Vec::with_capacity(self.history.len() + BLOCK_SIZE + size);
                 combined.extend_from_slice(&self.history);
-                decode_block_into(&block, &mut combined)?;
+                decode_block_into(&block, &mut combined, self.history.len() + BLOCK_SIZE)?;
                 out.extend_from_slice(&combined[self.history.len()..]);
                 let keep = combined.len().saturating_sub(BLOCK_SIZE);
                 self.history.clear();
@@ -604,5 +621,56 @@ mod tests {
             wire.len() as f64 / (1024.0 * 1024.0)
         );
     }
+    /// A tiny block that claims a gigantic match must be rejected, not expanded.
+    #[test]
+    fn decompression_bomb_is_rejected() {
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&FRAME_MAGIC.to_le_bytes());
+        wire.push(0x60);
+        wire.push(0x40);
+        wire.push(((xxh32(&[0x60, 0x40]) >> 8) & 0xFF) as u8);
 
+        // token 0x1F: one literal, match length 15 (extended), offset 1.
+        let mut block = vec![0x1Fu8, b'A', 0x01, 0x00];
+        for _ in 0..4000 {
+            block.push(0xFF);
+        }
+        wire.extend_from_slice(&(block.len() as u32).to_le_bytes());
+        wire.extend_from_slice(&block);
+
+        let mut dec = FrameDecoder::new();
+        let mut out = Vec::new();
+        assert!(dec.push(&wire, &mut out).is_err(), "bomb must be rejected");
+        assert!(
+            out.len() <= BLOCK_SIZE,
+            "no over-allocation before rejection"
+        );
+    }
+
+    /// Arbitrary block bodies behind a valid header must never panic.
+    #[test]
+    fn hostile_bodies_do_not_panic() {
+        let mut state = 0x1357_9BDFu32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        for _ in 0..400 {
+            let mut wire = Vec::new();
+            wire.extend_from_slice(&FRAME_MAGIC.to_le_bytes());
+            wire.push(0x60);
+            wire.push(0x40);
+            wire.push(((xxh32(&[0x60, 0x40]) >> 8) & 0xFF) as u8);
+            let len = (next() % 128) as usize;
+            wire.extend_from_slice(&(len as u32).to_le_bytes());
+            for _ in 0..len {
+                wire.push((next() & 0xFF) as u8);
+            }
+            let mut dec = FrameDecoder::new();
+            let mut out = Vec::new();
+            let _ = dec.push(&wire, &mut out);
+        }
+    }
 }

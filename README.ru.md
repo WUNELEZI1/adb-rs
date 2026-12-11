@@ -137,6 +137,12 @@ start-server / kill-server
 ```bash
 # офлайн-сборка; зависимости зафиксированы (vendored)
 export RUSTUP_HOME=<workdir>/.rustup CARGO_HOME=<workdir>/.cargo
+
+# Релизные цели (MSVC; MinGW не нужен)
+cargo +nightly build --release --target x86_64-pc-windows-msvc --offline
+cargo +nightly build --release --target i686-pc-windows-msvc  --offline
+
+# Цели GNU только для запуска тестов под wine из Linux
 cargo +nightly build --release --target x86_64-pc-windows-gnu --offline
 cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 ```
@@ -154,7 +160,7 @@ cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 88 тестов
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 111 тестов
 ```
 
 Дифференциальные скрипты находятся в `scripts/` (`compare-matrix.py`, `cross_version.py`,
