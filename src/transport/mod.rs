@@ -73,15 +73,24 @@ impl AdbMessage {
 
     /// Serialize a message with its 24-byte little-endian header.
     pub fn encode(&self) -> Vec<u8> {
-        let magic = self.command ^ 0xffff_ffff;
-        let mut v = Vec::with_capacity(24 + self.data.len());
-        v.extend_from_slice(&self.command.to_le_bytes());
-        v.extend_from_slice(&self.arg0.to_le_bytes());
-        v.extend_from_slice(&self.arg1.to_le_bytes());
-        v.extend_from_slice(&(self.data.len() as u32).to_le_bytes());
-        v.extend_from_slice(&crate::utils::adb_checksum(&self.data).to_le_bytes());
+        Self::encode_parts(self.command, self.arg0, self.arg1, &self.data)
+    }
+
+    /// Serialize straight from a payload slice.
+    ///
+    /// The hot write path already owns its payload, so building an `AdbMessage`
+    /// first would copy the whole chunk (up to `maxdata`, 64 KiB by default) a
+    /// second time just to have something to serialize.
+    pub fn encode_parts(command: u32, arg0: u32, arg1: u32, data: &[u8]) -> Vec<u8> {
+        let magic = command ^ 0xffff_ffff;
+        let mut v = Vec::with_capacity(24 + data.len());
+        v.extend_from_slice(&command.to_le_bytes());
+        v.extend_from_slice(&arg0.to_le_bytes());
+        v.extend_from_slice(&arg1.to_le_bytes());
+        v.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        v.extend_from_slice(&crate::utils::adb_checksum(data).to_le_bytes());
         v.extend_from_slice(&magic.to_le_bytes());
-        v.extend_from_slice(&self.data);
+        v.extend_from_slice(data);
         v
     }
 }
@@ -880,8 +889,11 @@ impl Actor {
                 }
                 break;
             }
-            let wrte = AdbMessage::new(A_WRTE, local_id, remote_id, to_send.to_vec());
-            if self.raw_tx.send(wrte.encode()).is_err() {
+            if self
+                .raw_tx
+                .send(AdbMessage::encode_parts(A_WRTE, local_id, remote_id, to_send))
+                .is_err()
+            {
                 return;
             }
             credit -= len;

@@ -228,11 +228,20 @@ fn decode_block_into(src: &[u8], out: &mut Vec<u8>) -> Result<()> {
                 }
             }
         }
-        // Byte-wise copy: source and destination may overlap by design.
+        // Block copy instead of byte-at-a-time: matches inside the window can overlap
+        // the write cursor, so grow the copied region geometrically when they do.
         let pos = out.len() - offset;
-        for i in 0..mlen {
-            let b = out[pos + i];
-            out.push(b);
+        if offset >= mlen {
+            out.extend_from_within(pos..pos + mlen);
+        } else {
+            out.extend_from_within(pos..pos + offset);
+            let mut done = offset;
+            while done < mlen {
+                let chunk = (mlen - done).min(done);
+                let start = out.len() - done;
+                out.extend_from_within(start..start + chunk);
+                done += chunk;
+            }
         }
     }
     Ok(())

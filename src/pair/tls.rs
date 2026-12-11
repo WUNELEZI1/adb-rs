@@ -18,8 +18,6 @@ use std::net::TcpStream;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes128Gcm, Nonce};
 use curve25519_dalek::montgomery::MontgomeryPoint;
-use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
 use rsa::RsaPrivateKey;
 use rsa::pss::SigningKey as PssSigningKey;
 use rsa::signature::{RandomizedSigner, SignatureEncoding};
@@ -32,8 +30,6 @@ const GROUP_X25519: u16 = 0x001d;
 const SIG_RSA_PSS_RSAE_SHA256: u16 = 0x0804;
 const SIG_RSA_PKCS1_SHA256: u16 = 0x0401;
 
-type HmacSha256 = Hmac<Sha256>;
-
 /// Handshake message types.
 const HS_CLIENT_HELLO: u8 = 1;
 const HS_SERVER_HELLO: u8 = 2;
@@ -44,11 +40,7 @@ const HS_CERTIFICATE_VERIFY: u8 = 15;
 const HS_FINISHED: u8 = 20;
 
 fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
-    // HKDF-Extract is HMAC(salt, ikm); an empty salt becomes 32 zero bytes per RFC 5869.
-    let mut mac = HmacSha256::new_from_slice(if salt.is_empty() { &[0u8; 32] } else { salt })
-        .expect("HMAC accepts keys of any length");
-    mac.update(ikm);
-    mac.finalize().into_bytes().into()
+    crate::crypto::hkdf_extract(salt, ikm)
 }
 
 /// `HKDF-Expand-Label(secret, label, context, len)`。
@@ -61,10 +53,8 @@ fn expand_label(secret: &[u8], label: &str, context: &[u8], len: usize) -> Vec<u
     info.push(context.len() as u8);
     info.extend_from_slice(context);
 
-    let hk = Hkdf::<Sha256>::from_prk(secret).expect("PRK length is 32");
     let mut out = vec![0u8; len];
-    hk.expand(&info, &mut out)
-        .expect("HKDF output length is valid");
+    crate::crypto::hkdf_expand(secret, &info, &mut out);
     out
 }
 
@@ -627,9 +617,7 @@ fn derive_exporter(exporter_master: &[u8; 32], len: usize) -> Vec<u8> {
 }
 
 fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts keys of any length");
-    mac.update(data);
-    mac.finalize().into_bytes().to_vec()
+    crate::crypto::hmac_sha256(key, data).to_vec()
 }
 
 #[cfg(test)]

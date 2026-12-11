@@ -34,10 +34,6 @@ rand = "0.10"
 # 全部为纯 Rust 实现，不引入 C 工具链依赖。算法本身不自研（与 RSA 同理）。
 # SHA-256/384/512：TLS 1.3 密钥调度、SPAKE2 密码派生。
 sha2 = "0.11"
-# HMAC：TLS 1.3 Finished / CertificateVerify 的 transcript 校验。
-hmac = "0.13"
-# HKDF：TLS 1.3 的 TLS 1.3 key schedule 与配对 AES-GCM 的密钥派生。
-hkdf = "0.13"
 # AES-128-GCM：配对消息（PeerInfo）的认证加密。
 aes-gcm = "0.11"
 # Ed25519 点运算：SPAKE2 基于 edwards25519（与 BoringSSL spake25519 一致）。
