@@ -6,7 +6,7 @@
 [![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64-blue.svg)](#requirements)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#dependencies)
+[![Dependencies](https://img.shields.io/badge/dependencies-9%20crypto%20crates-brightgreen.svg)](#dependencies)
 [![Tests](https://img.shields.io/badge/tests-88%20passing-success.svg)](#testing)
 
 **Languages:** English · [简体中文](README.zh-CN.md) · [Русский](README.ru.md)
@@ -143,9 +143,10 @@ cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 
 ### Dependencies
 
-Eight crates, all pure-Rust cryptography (`rsa`, `pkcs1`, `pkcs8`, `crypto-bigint`, `sha1`, `sha2`,
-`hmac`, `rand`) — no C toolchain, no OpenSSL, no async runtime. Everything else (CLI parser, error
-layer, logging, hex, FFI, channels, protocol) lives in this repository.
+Nine crates, all pure-Rust cryptography (`rsa`, `pkcs1`, `pkcs8`, `crypto-bigint`, `sha1`, `sha2`,
+`aes-gcm`, `curve25519-dalek`, `rand`) — no C toolchain, no OpenSSL, no async runtime. HMAC-SHA256
+and HKDF-SHA256 are implemented in-tree (`src/crypto`), on top of the `sha2` primitive. Everything
+else (CLI parser, error layer, logging, hex, FFI, channels, protocol, LZ4) lives here too.
 
 ## Testing
 
@@ -162,7 +163,7 @@ Differential scripts live in `scripts/` (`compare-matrix.py`, `cross_version.py`
 
 - Compression is **LZ4 only** (`push`/`pull -z lz4`). Brotli and Zstandard are rejected with an
   explicit error instead of silently falling back to an uncompressed transfer. Encoder and decoder
-  are self-contained pure Rust with no new crates: ~555 MB/s compress and ~675 MB/s decompress on a
+  are self-contained pure Rust with no new crates: ~580 MB/s compress and ~1050 MB/s decompress on a
   16 MiB mixed payload, so the USB link stays the bottleneck.
 - `adb ls -l`'s `total` line is byte-derived; `st_blocks` is not available over SYNC v1.
 - `backup`/`restore` exist for command parity, but Android 12+ deprecated them and requires GUI

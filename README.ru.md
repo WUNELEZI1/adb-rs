@@ -6,7 +6,7 @@
 [![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64-blue.svg)](#требования)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#зависимости)
+[![Dependencies](https://img.shields.io/badge/dependencies-9%20crypto%20crates-brightgreen.svg)](#зависимости)
 
 **Языки:** [English](README.md) · [简体中文](README.zh-CN.md) · Русский
 
@@ -143,9 +143,10 @@ cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 
 ### Зависимости
 
-Всего восемь crate'ов, только криптография на чистом Rust (`rsa`, `pkcs1`, `pkcs8`,
-`crypto-bigint`, `sha1`, `sha2`, `hmac`, `rand`) — без C-тулчейна, OpenSSL и асинхронного
-рантайма. Всё остальное (разбор CLI, ошибки, логирование, hex, FFI, каналы, протокол)
+Всего девять crate'ов, только криптография на чистом Rust (`rsa`, `pkcs1`, `pkcs8`,
+`crypto-bigint`, `sha1`, `sha2`, `aes-gcm`, `curve25519-dalek`, `rand`) — без C-тулчейна,
+OpenSSL и асинхронного рантайма. HMAC-SHA256 и HKDF-SHA256 реализованы в репозитории
+(`src/crypto`) поверх `sha2`. Всё остальное (разбор CLI, ошибки, логирование, hex, FFI, каналы, протокол)
 реализовано в этом репозитории.
 
 ## Тестирование
@@ -164,7 +165,7 @@ cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 88 тес�
 
 - Поддерживается только **LZ4** (`push`/`pull -z lz4`). Brotli и Zstandard возвращают явную
   ошибку вместо тихого отката к передаче без сжатия. Кодек самодостаточный (чистый Rust, без
-  новых зависимостей): ~555 МБ/с сжатие и ~675 МБ/с распаковка на 16 МиБ, узким местом
+  новых зависимостей): ~580 МБ/с сжатие и ~1050 МБ/с распаковка на 16 МиБ, узким местом
   остаётся USB.
 - Строка `total` в `adb ls -l` вычисляется по байтам; `st_blocks` недоступен через SYNC v1.
 - `backup`/`restore` сохранены для совместимости команд, но в Android 12+ они устарели и

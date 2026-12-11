@@ -10,6 +10,7 @@ mod error;
 mod log;
 mod client;
 mod command;
+mod crypto;
 mod device;
 mod i18n;
 mod pair;

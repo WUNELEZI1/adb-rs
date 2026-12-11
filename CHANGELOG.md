@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format follows
 - USB real-device verification checklist (`docs/usb-real-device-checklist.md`).
 
 ### Changed
+- LZ4 decompression is ~56% faster (block copies instead of byte-at-a-time, 675 -> 1050 MB/s).
+- The ADB write path serializes `WRTE` frames straight from the payload slice instead of building
+  an intermediate `AdbMessage`, removing one full-chunk copy per packet.
+- HMAC-SHA256 and HKDF-SHA256 now live in `src/crypto`; the `hmac` and `hkdf` crates are gone.
 - English is now the default output language; the system locale is no longer auto-detected.
   Use `--language` or `ADB_LANG` to switch. All source comments and diagnostics are English.
 - Pull throughput improved ~2.2x (batched server forwarding and local writes).

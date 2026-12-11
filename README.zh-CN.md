@@ -6,7 +6,7 @@
 [![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64-blue.svg)](#环境要求)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#依赖)
+[![Dependencies](https://img.shields.io/badge/dependencies-9%20crypto%20crates-brightgreen.svg)](#依赖)
 
 **语言：** [English](README.md) · 简体中文 · [Русский](README.ru.md)
 
@@ -136,9 +136,10 @@ cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 
 ### 依赖
 
-仅 8 个纯 Rust 密码学 crate（`rsa`、`pkcs1`、`pkcs8`、`crypto-bigint`、`sha1`、`sha2`、
-`hmac`、`rand`）——无 C 工具链、无 OpenSSL、无异步运行时。其余全部（CLI 解析、错误层、
-日志、hex、FFI、通道、协议）都在本仓库内实现。
+仅 9 个纯 Rust 密码学 crate（`rsa`、`pkcs1`、`pkcs8`、`crypto-bigint`、`sha1`、`sha2`、
+`aes-gcm`、`curve25519-dalek`、`rand`）——无 C 工具链、无 OpenSSL、无异步运行时。HMAC-SHA256
+与 HKDF-SHA256 基于 `sha2` 在仓库内实现（`src/crypto`）。其余全部（CLI 解析、错误层、日志、
+hex、FFI、通道、协议、LZ4）也都在本仓库内实现。
 
 ## 测试
 

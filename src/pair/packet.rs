@@ -16,8 +16,6 @@
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Nonce};
-use hkdf::Hkdf;
-use sha2::Sha256;
 
 use crate::error::Result;
 
@@ -92,10 +90,13 @@ pub struct PairingCipher {
 impl PairingCipher {
     /// Derive the key from the 64 bytes exported by SPAKE2.
     pub fn new(key_material: &[u8]) -> Result<Self> {
-        let hk = Hkdf::<Sha256>::new(None, key_material);
         let mut key = [0u8; 16];
-        hk.expand(b"adb pairing_auth aes-128-gcm key", &mut key)
-            .map_err(|_| crate::anyhow!("pairing key derivation failed"))?;
+        crate::crypto::hkdf(
+            &[],
+            key_material,
+            b"adb pairing_auth aes-128-gcm key",
+            &mut key,
+        );
         Ok(Self {
             cipher: Aes128Gcm::new_from_slice(&key).expect("16-byte key"),
             enc_seq: 0,
