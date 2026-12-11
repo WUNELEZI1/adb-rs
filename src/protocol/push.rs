@@ -344,8 +344,14 @@ mod tests {
             let mut setup = [0u8; 12];
             dev.read_exact(&mut setup).unwrap();
             assert_eq!(&setup[0..4], b"SND2");
-            assert_eq!(u32::from_le_bytes(setup[4..8].try_into().unwrap()), 0o100644);
-            assert_eq!(u32::from_le_bytes(setup[8..12].try_into().unwrap()), SYNC_FLAG_LZ4);
+            assert_eq!(
+                u32::from_le_bytes(setup[4..8].try_into().unwrap()),
+                0o100644
+            );
+            assert_eq!(
+                u32::from_le_bytes(setup[8..12].try_into().unwrap()),
+                SYNC_FLAG_LZ4
+            );
 
             let mut dec = FrameDecoder::new();
             let mut plain = Vec::new();
@@ -360,7 +366,10 @@ mod tests {
                 } else if &hdr[0..4] == b"DONE" {
                     break;
                 } else {
-                    panic!("unexpected sync id {:?}", String::from_utf8_lossy(&hdr[0..4]));
+                    panic!(
+                        "unexpected sync id {:?}",
+                        String::from_utf8_lossy(&hdr[0..4])
+                    );
                 }
             }
             assert!(dec.is_finished(), "frame end mark missing");
@@ -371,5 +380,4 @@ mod tests {
         push_file_v2_lz4(&mut client, &local, "/data/local/tmp/blob.bin", |_| {}).unwrap();
         dev_task.join().unwrap();
     }
-
 }

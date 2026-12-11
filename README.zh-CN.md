@@ -130,6 +130,12 @@ start-server / kill-server
 ```bash
 # 离线构建；依赖已 vendor
 export RUSTUP_HOME=<workdir>/.rustup CARGO_HOME=<workdir>/.cargo
+
+# 正式发布（MSVC，无需 MinGW 工具链）
+cargo +nightly build --release --target x86_64-pc-windows-msvc --offline
+cargo +nightly build --release --target i686-pc-windows-msvc  --offline
+
+# GNU 目标，仅用于在 Linux 下通过 wine 跑测试
 cargo +nightly build --release --target x86_64-pc-windows-gnu --offline
 cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 ```
@@ -146,7 +152,7 @@ hex、FFI、通道、协议、LZ4）也都在本仓库内实现。
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 88 个用例
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 111 个用例
 ```
 
 差分脚本位于 `scripts/`（`compare-matrix.py`、`cross_version.py`、`extreme2.py`、

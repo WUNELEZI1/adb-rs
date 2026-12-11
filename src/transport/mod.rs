@@ -891,7 +891,9 @@ impl Actor {
             }
             if self
                 .raw_tx
-                .send(AdbMessage::encode_parts(A_WRTE, local_id, remote_id, to_send))
+                .send(AdbMessage::encode_parts(
+                    A_WRTE, local_id, remote_id, to_send,
+                ))
                 .is_err()
             {
                 return;
@@ -1250,5 +1252,27 @@ mod tests {
         hdr[0..4].copy_from_slice(&A_CNXN.to_le_bytes());
         hdr[20..24].copy_from_slice(&0u32.to_le_bytes());
         assert!(matches!(decode_message(&hdr), DecodeOutcome::Invalid));
+    }
+    /// A device can send arbitrary bytes; classification must never panic.
+    #[test]
+    fn decode_survives_random_input() {
+        let mut state = 0x243F_6A88u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        for len in 0..256usize {
+            for _ in 0..4 {
+                let buf: Vec<u8> = (0..len).map(|_| (next() & 0xFF) as u8).collect();
+                let _ = decode_message(&buf);
+            }
+        }
+        // A well-formed header with a bad checksum must classify as Invalid.
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&A_CNXN.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 20]);
+        assert!(matches!(decode_message(&buf), DecodeOutcome::Invalid));
     }
 }
