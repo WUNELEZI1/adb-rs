@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows
 - The ADB write path serializes `WRTE` frames straight from the payload slice instead of building
   an intermediate `AdbMessage`, removing one full-chunk copy per packet.
 - HMAC-SHA256 and HKDF-SHA256 now live in `src/crypto`; the `hmac` and `hkdf` crates are gone.
+- AES-128-GCM is implemented in-tree (FIPS-197 + SP 800-38D) and replaces the `aes-gcm` crate,
+  dropping nine transitive dependencies (`Cargo.lock` 59 -> 50).
 - English is now the default output language; the system locale is no longer auto-detected.
   Use `--language` or `ADB_LANG` to switch. All source comments and diagnostics are English.
 - Pull throughput improved ~2.2x (batched server forwarding and local writes).

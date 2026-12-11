@@ -14,9 +14,8 @@
 //! fixed 8192-byte `PeerInfo` (type + data[8191]); the key is derived via
 //! HKDF-SHA256 from the 64 bytes exported by SPAKE2.
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes128Gcm, Nonce};
 
+use crate::crypto::aes_gcm::Aes128Gcm;
 use crate::error::Result;
 
 /// Total `PeerInfo` length (AOSP `kMaxPeerInfoSize`).
@@ -98,7 +97,7 @@ impl PairingCipher {
             &mut key,
         );
         Ok(Self {
-            cipher: Aes128Gcm::new_from_slice(&key).expect("16-byte key"),
+            cipher: Aes128Gcm::new(&key),
             enc_seq: 0,
             dec_seq: 0,
         })
@@ -112,22 +111,16 @@ impl PairingCipher {
 
     pub fn encrypt(&mut self, plain: &[u8]) -> Result<Vec<u8>> {
         let nonce = Self::nonce(self.enc_seq);
-        let ct = self
-            .cipher
-            .encrypt(&Nonce::from(nonce), plain)
-            .map_err(|_| crate::anyhow!("pairing message encryption failed"))?;
+        let ct = self.cipher.encrypt(&nonce, &[], plain);
         self.enc_seq += 1;
         Ok(ct)
     }
 
     pub fn decrypt(&mut self, cipher_text: &[u8]) -> Result<Vec<u8>> {
         let nonce = Self::nonce(self.dec_seq);
-        let pt = self
-            .cipher
-            .decrypt(&Nonce::from(nonce), cipher_text)
-            .map_err(|_| {
-                crate::anyhow!("pairing message decryption failed (wrong pairing code?)")
-            })?;
+        let pt = self.cipher.decrypt(&nonce, &[], cipher_text).ok_or_else(|| {
+            crate::anyhow!("pairing message decryption failed (wrong pairing code?)")
+        })?;
         self.dec_seq += 1;
         Ok(pt)
     }

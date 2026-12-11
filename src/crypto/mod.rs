@@ -4,6 +4,8 @@
 //! the `hmac` / `hkdf` crates were in the dependency tree. Folding them in here
 //! removes two crates without touching the underlying hash implementation.
 
+pub mod aes_gcm;
+
 use sha2::{Digest, Sha256};
 
 /// SHA-256 output length, in bytes.

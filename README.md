@@ -6,7 +6,7 @@
 [![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64-blue.svg)](#requirements)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Dependencies](https://img.shields.io/badge/dependencies-9%20crypto%20crates-brightgreen.svg)](#dependencies)
+[![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#dependencies)
 [![Tests](https://img.shields.io/badge/tests-88%20passing-success.svg)](#testing)
 
 **Languages:** English · [简体中文](README.zh-CN.md) · [Русский](README.ru.md)
@@ -143,10 +143,11 @@ cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 
 ### Dependencies
 
-Nine crates, all pure-Rust cryptography (`rsa`, `pkcs1`, `pkcs8`, `crypto-bigint`, `sha1`, `sha2`,
-`aes-gcm`, `curve25519-dalek`, `rand`) — no C toolchain, no OpenSSL, no async runtime. HMAC-SHA256
-and HKDF-SHA256 are implemented in-tree (`src/crypto`), on top of the `sha2` primitive. Everything
-else (CLI parser, error layer, logging, hex, FFI, channels, protocol, LZ4) lives here too.
+Eight crates, all pure-Rust cryptography (`rsa`, `pkcs1`, `pkcs8`, `crypto-bigint`, `sha1`,
+`sha2`, `curve25519-dalek`, `rand`) — no C toolchain, no OpenSSL, no async runtime. HMAC-SHA256,
+HKDF-SHA256 and AES-128-GCM are implemented in-tree (`src/crypto`) on top of the `sha2` primitive.
+Everything else (CLI parser, error layer, logging, hex, FFI, channels, protocol, LZ4) lives here
+too.
 
 ## Testing
 
