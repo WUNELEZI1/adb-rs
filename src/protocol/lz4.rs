@@ -632,9 +632,7 @@ mod tests {
 
         // token 0x1F: one literal, match length 15 (extended), offset 1.
         let mut block = vec![0x1Fu8, b'A', 0x01, 0x00];
-        for _ in 0..4000 {
-            block.push(0xFF);
-        }
+        block.extend(std::iter::repeat_n(0xFF, 4000));
         wire.extend_from_slice(&(block.len() as u32).to_le_bytes());
         wire.extend_from_slice(&block);
 

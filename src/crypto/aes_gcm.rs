@@ -174,11 +174,11 @@ impl Aes128Gcm {
 
     fn encrypt_block(&self, mut block: [u8; 16]) -> [u8; 16] {
         add_round_key(&mut block, &self.round_keys[0]);
-        for round in 1..10 {
+        for round_key in self.round_keys.iter().take(10).skip(1) {
             sub_bytes(&mut block);
             shift_rows(&mut block);
             mix_columns(&mut block);
-            add_round_key(&mut block, &self.round_keys[round]);
+            add_round_key(&mut block, round_key);
         }
         sub_bytes(&mut block);
         shift_rows(&mut block);
