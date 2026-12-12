@@ -67,7 +67,11 @@ pub fn parse_target_addr(target: &str) -> Result<SocketAddr> {
 /// honest: every token here corresponds to code in this crate.
 pub fn features() -> &'static str {
     // List only features that are truly implemented: shell v2 (`shell,v2` with frame codec),
-    // plus stat_v2 and sendrecv_v2 for file transfers. Advertising anything else would
-    // make peers select protocols we do not implement.
-    "shell_v2,stat_v2,sendrecv_v2"
+    // stat_v2 / ls_v2 / sendrecv_v2 for file transfers, and LZ4 as the one compression codec.
+    // Advertising anything else would make peers select protocols we do not implement.
+    //
+    // sendrecv_v2_lz4 must be advertised here even though the decision to use it is driven by
+    // the *device's* banner: AOSP intersects both feature sets in `CanUseFeature`, so a peer
+    // that checks the intersection would otherwise refuse the flag we send.
+    "shell_v2,stat_v2,ls_v2,sendrecv_v2,sendrecv_v2_lz4"
 }
