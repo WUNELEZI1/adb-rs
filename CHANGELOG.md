@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-12
 
 ### Added
 - LZ4 compression for `push`/`pull` (`-z lz4`): a self-contained LZ4 frame encoder/decoder
