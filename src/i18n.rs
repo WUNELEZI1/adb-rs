@@ -162,7 +162,7 @@ pub fn help() -> &'static str {
     }
 }
 
-const HELP_EN: &str = r#"adb-rs 0.1.0
+const HELP_EN: &str = r#"adb-rs 0.1.1
 Pure-Rust ADB client & server (no adb.exe dependency)
 
 Usage: adb-rs [OPTIONS] <COMMAND>
@@ -202,7 +202,7 @@ Options:
   -V, --version          Show version
 "#;
 
-const HELP_ZH_CN: &str = r#"adb-rs 0.1.0
+const HELP_ZH_CN: &str = r#"adb-rs 0.1.1
 纯 Rust 实现的 ADB 客户端与服务端（不依赖 adb.exe）
 
 用法: adb-rs [选项] <命令>
@@ -242,7 +242,7 @@ const HELP_ZH_CN: &str = r#"adb-rs 0.1.0
   -V, --version          显示版本
 "#;
 
-const HELP_FR: &str = r#"adb-rs 0.1.0
+const HELP_FR: &str = r#"adb-rs 0.1.1
 Client & serveur ADB en Rust pur (sans adb.exe)
 
 Usage : adb-rs [OPTIONS] <COMMANDE>
@@ -282,7 +282,7 @@ Options :
   -V, --version          Affiche la version
 "#;
 
-const HELP_RU: &str = r#"adb-rs 0.1.0
+const HELP_RU: &str = r#"adb-rs 0.1.1
 ADB-клиент и сервер на чистом Rust (без adb.exe)
 
 Использование: adb-rs [ОПЦИИ] <КОМАНДА>
@@ -322,7 +322,7 @@ ADB-клиент и сервер на чистом Rust (без adb.exe)
   -V, --version          Показать версию
 "#;
 
-const HELP_ES: &str = r#"adb-rs 0.1.0
+const HELP_ES: &str = r#"adb-rs 0.1.1
 Cliente y servidor ADB en Rust puro (sin adb.exe)
 
 Uso: adb-rs [OPCIONES] <COMANDO>
@@ -362,7 +362,7 @@ Opciones:
   -V, --version          Muestra la versión
 "#;
 
-const HELP_AR: &str = r#"adb-rs 0.1.0
+const HELP_AR: &str = r#"adb-rs 0.1.1
 عميل وخادم ADB مكتوب بلغة Rust خالصة (بدون adb.exe)
 
 الاستخدام: adb-rs [خيارات] <أمر>
