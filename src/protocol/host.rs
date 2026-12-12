@@ -66,12 +66,23 @@ pub fn parse_target_addr(target: &str) -> Result<SocketAddr> {
 /// implements, so a peer (or the user) can introspect capabilities. It is kept
 /// honest: every token here corresponds to code in this crate.
 pub fn features() -> &'static str {
-    // List only features that are truly implemented: shell v2 (`shell,v2` with frame codec),
-    // stat_v2 / ls_v2 / sendrecv_v2 for file transfers, and LZ4 as the one compression codec.
-    // Advertising anything else would make peers select protocols we do not implement.
+    // List only features that are truly implemented. Every entry below is either a protocol
+    // we speak directly or a device service we proxy verbatim:
+    //
+    //   shell_v2 / stat_v2 / ls_v2 / sendrecv_v2   protocol implementations
+    //   sendrecv_v2_lz4                            in-tree LZ4 codec (src/protocol/lz4.rs)
+    //   cmd                                        `cmd:` service, proxied verbatim
+    //   remount_shell                              `remount:` service, used by `adb remount`
+    //   devraw                                     `raw` services, proxied verbatim
+    //   fixed_push_mkdir                           push never sends a SEND for directories,
+    //                                              it lets adbd mkdir the parents
     //
     // sendrecv_v2_lz4 must be advertised here even though the decision to use it is driven by
     // the *device's* banner: AOSP intersects both feature sets in `CanUseFeature`, so a peer
     // that checks the intersection would otherwise refuse the flag we send.
-    "shell_v2,stat_v2,ls_v2,sendrecv_v2,sendrecv_v2_lz4"
+    //
+    // Deliberately absent: abb/abb_exec (needs fd passing over the socket), apex, app_info,
+    // track_app, devicetracker_proto_format, openscreen_mdns, server_status, delayed_ack,
+    // push_sync, fixed_push_symlink_timestamp, sendrecv_v2_brotli/zstd, dry_run_send.
+    "shell_v2,stat_v2,ls_v2,cmd,remount_shell,devraw,fixed_push_mkdir,sendrecv_v2,sendrecv_v2_lz4"
 }
