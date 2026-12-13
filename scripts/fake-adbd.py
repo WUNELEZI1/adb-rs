@@ -191,8 +191,11 @@ def handle(conn, addr, root, log):
                 else:
                     send_msg(conn, A_CLSE, 0, a0, b"")
             elif cmd == A_CLSE:
-                log("CLSE")
-                return
+                # A stream closed, but the transport stays up: adbd keeps the TCP
+                # connection for the next OPEN. Returning here would make the host
+                # reuse a dead socket on the next push.
+                log("CLSE (stream)")
+                continue
     except EOFError:
         log("peer closed")
     except Exception as exc:  # noqa: BLE001 - diagnostic stub

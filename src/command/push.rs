@@ -133,11 +133,17 @@ pub fn run(
         String::new()
     };
     eprintln!(
-        "{} file(s) pushed, {skipped_note}{total} bytes, {elapsed}",
-        locals.len(),
-        total = transfer.total(),
-        elapsed = crate::progress::human_duration(timer.elapsed())
+        "
+{}",
+        crate::log::green(&format!(
+            "✓ {} file(s) pushed, {skipped_note}{total} bytes, {elapsed}",
+            locals.len(),
+            total = transfer.total(),
+            elapsed = crate::progress::human_duration(timer.elapsed())
+        ))
     );
+    );
+    eprintln!("\n{}", crate::log::green(&format!("✓ {line}")));
     Ok(())
 }
 

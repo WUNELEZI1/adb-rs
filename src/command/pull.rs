@@ -66,13 +66,18 @@ pub fn run(
     }
 
     let _ = sync_quit(&mut stream);
-    transfer.finish();
     eprintln!(
-        "{} path(s) pulled, {total} bytes, {elapsed}",
-        remotes.len(),
-        total = transfer.total(),
-        elapsed = crate::progress::human_duration(timer.elapsed())
+        "
+{}",
+        crate::log::green(&format!(
+            "✓ {} path(s) pulled, {total} bytes, {elapsed}",
+            remotes.len(),
+            total = transfer.total(),
+            elapsed = crate::progress::human_duration(timer.elapsed())
+        ))
     );
+    );
+    eprintln!("\n{}", crate::log::green(&format!("✓ {line}")));
     Ok(())
 }
 

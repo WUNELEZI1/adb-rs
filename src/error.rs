@@ -25,6 +25,11 @@ impl fmt::Debug for MsgError {
 impl std::error::Error for MsgError {}
 
 impl Error {
+    /// Underlying cause, when the error was built from a `std::error::Error`.
+    pub fn source_chain(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        std::error::Error::source(self.inner.as_ref())
+    }
+
     /// Build an error from a message (equivalent to `anyhow!`).
     pub fn msg(s: impl Into<String>) -> Self {
         Error {

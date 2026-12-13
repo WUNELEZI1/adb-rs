@@ -222,7 +222,10 @@ pub fn sideload(client: &mut AdbClient, serial: Option<&str>, file: &str) -> Res
     }
     let _ = stream.shutdown(std::net::Shutdown::Write);
     let out = drain(stream);
-    eprintln!("\nsideload complete ({total} bytes)");
+    eprintln!(
+        "\n{}",
+        crate::log::green(&format!("✓ sideload complete ({total} bytes)"))
+    );
     let text = String::from_utf8_lossy(&out);
     if !text.trim().is_empty() {
         print!("{text}");
@@ -423,7 +426,10 @@ pub fn backup(client: &mut AdbClient, serial: Option<&str>, args: &[String]) -> 
                     }
                 }
             }
-            eprintln!("backup complete ({total} bytes) -> {file}");
+            eprintln!(
+                "{}",
+                crate::log::green(&format!("✓ backup complete ({total} bytes) -> {file}"))
+            );
             Ok(())
         }
         Err(_) => {
@@ -474,7 +480,10 @@ pub fn restore(client: &mut AdbClient, serial: Option<&str>, args: &[String]) ->
             if !out.trim().is_empty() {
                 print!("{out}");
             }
-            eprintln!("restore complete ({total} bytes)");
+            eprintln!(
+                "{}",
+                crate::log::green(&format!("✓ restore complete ({total} bytes)"))
+            );
             Ok(())
         }
         Err(_) => crate::bail!("restore failed: timed out waiting for device confirmation"),

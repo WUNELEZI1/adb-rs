@@ -82,6 +82,13 @@ impl AdbMessage {
     /// first would copy the whole chunk (up to `maxdata`, 64 KiB by default) a
     /// second time just to have something to serialize.
     pub fn encode_parts(command: u32, arg0: u32, arg1: u32, data: &[u8]) -> Vec<u8> {
+        crate::trace!(
+            "-> {} arg0={} arg1={} len={}",
+            cmd_name(command),
+            arg0,
+            arg1,
+            data.len()
+        );
         let magic = command ^ 0xffff_ffff;
         let mut v = Vec::with_capacity(24 + data.len());
         v.extend_from_slice(&command.to_le_bytes());
@@ -762,6 +769,13 @@ impl Actor {
     }
 
     fn handle_device_message(&mut self, msg: AdbMessage) {
+        crate::trace!(
+            "<- {} arg0={} arg1={} len={}",
+            cmd_name(msg.command),
+            msg.arg0,
+            msg.arg1,
+            msg.data.len()
+        );
         match msg.command {
             A_OKAY => {
                 let local = msg.arg1;

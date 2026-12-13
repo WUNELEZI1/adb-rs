@@ -65,7 +65,15 @@ impl AdbClient {
                     }
                     None => {
                         cmd.stdout(std::process::Stdio::null());
-                        cmd.stderr(std::process::Stdio::null());
+                        if debug {
+                            // Foreground debugging: stderr stays attached so the
+                            // server's traces reach the terminal. stdout remains
+                            // /dev/null, otherwise a piped client would never see
+                            // EOF while the daemon holds the write end.
+                            cmd.stderr(std::process::Stdio::inherit());
+                        } else {
+                            cmd.stderr(std::process::Stdio::null());
+                        }
                     }
                 }
                 cmd.stdin(std::process::Stdio::null());

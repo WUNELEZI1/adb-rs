@@ -512,7 +512,7 @@ fn parse_cli(raw: &[String]) -> Result<Cli> {
     })
 }
 
-fn main() -> Result<()> {
+fn run() -> Result<()> {
     // Language selection takes precedence over all output: `--language <LANG>` may appear anywhere
     // (e.g. `adb-rs help --language zh-CN`); falls back to the environment variable when omitted.
     i18n::detect_env();
@@ -1012,5 +1012,19 @@ mod cli_tests {
     fn debug_flag_anywhere() {
         assert!(parse(&["--debug", "devices"]).unwrap().debug);
         assert!(parse(&["devices", "--debug"]).unwrap().debug);
+    }
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("{} {}", crate::log::red("✗"), e);
+        if crate::log::debug_enabled() {
+            let mut src = e.source_chain();
+            while let Some(cause) = src {
+                eprintln!("  {} {cause}", crate::log::dim("caused by:"));
+                src = std::error::Error::source(cause);
+            }
+        }
+        std::process::exit(1);
     }
 }
