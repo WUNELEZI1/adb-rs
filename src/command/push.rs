@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
 use crate::error::{Context, Result};
+use crate::progress::{Elapsed, Transfer};
 use crate::protocol::push::{push_file, push_file_v2, push_file_v2_lz4};
 use crate::protocol::sync::{
     DirEntry, FileStat, sync_list, sync_list_v2, sync_quit, sync_stat, sync_stat_v2,
@@ -76,15 +77,25 @@ pub fn run(
     if locals.is_empty() {
         crate::bail!("push requires at least one local path");
     }
+    let timer = Elapsed::start("push").silent();
     let serial = resolve_serial(client, serial)?;
     let caps = SyncCaps::from_features(&client.device_features(&serial));
     client.transport(&serial)?;
     client.open_device_service("sync:")?;
     let mut stream = client.take_stream();
 
-    let dest_is_dir = remote.ends_with('/') || locals.len() > 1;
-    let mut total = 0u64;
-    let mut skipped = 0u64;
+    // A trailing '/' means "into this directory". Official adb also accepts a
+    // path that already exists as a directory, so we probe the remote and
+    // decide from the answer rather than from the spelling alone.
+    let mut dest_is_dir = remote.ends_with('/') || locals.len() > 1;
+    if !dest_is_dir
+        && let Ok(stat) = caps.stat(&mut stream, remote)
+        && stat.is_dir()
+    {
+        dest_is_dir = true;
+    }
+
+    let mut transfer = Transfer::new("push");
 
     for local in locals {
         let path = Path::new(local);
@@ -101,42 +112,31 @@ pub fn run(
             } else {
                 remote.trim_end_matches('/').to_string()
             };
-            push_recursive(
-                &mut stream,
-                path,
-                &dest,
-                opts,
-                caps,
-                &mut total,
-                &mut skipped,
-            )?;
+            push_recursive(&mut stream, path, &dest, opts, caps, &mut transfer)?;
         } else {
             let dest = if dest_is_dir {
                 format!("{}/{}", remote.trim_end_matches('/'), name)
             } else {
                 remote.to_string()
             };
-            push_one(
-                &mut stream,
-                path,
-                &dest,
-                opts,
-                caps,
-                &mut total,
-                &mut skipped,
-            )?;
+            push_one(&mut stream, path, &dest, opts, caps, &mut transfer)?;
         }
     }
 
     let _ = sync_quit(&mut stream);
-    let skipped_note = if skipped > 0 {
-        format!(", {skipped} skipped")
+    transfer.finish();
+    // One summary line, in the style of official adb but with the elapsed
+    // time appended.
+    let skipped_note = if transfer.skipped > 0 {
+        format!("{}, ", transfer.skipped)
     } else {
         String::new()
     };
     eprintln!(
-        "\npush {} file(s) -> {remote} complete ({total} bytes{skipped_note})",
-        locals.len()
+        "{} file(s) pushed, {skipped_note}{total} bytes, {elapsed}",
+        locals.len(),
+        total = transfer.total(),
+        elapsed = crate::progress::human_duration(timer.elapsed())
     );
     Ok(())
 }
@@ -148,8 +148,7 @@ fn push_one<S: std::io::Read + std::io::Write + Unpin>(
     remote: &str,
     opts: PushOpts,
     caps: SyncCaps,
-    total: &mut u64,
-    skipped: &mut u64,
+    transfer: &mut Transfer,
 ) -> Result<()> {
     let local_meta = std::fs::metadata(local)?;
     if opts.sync {
@@ -159,20 +158,21 @@ fn push_one<S: std::io::Read + std::io::Write + Unpin>(
             && stat.size == local_meta.len()
             && stat.mtime == local_mtime
         {
-            *skipped += 1;
+            transfer.skip();
             return Ok(());
         }
     }
     // Large files use sendrecv_v2 (1 MiB chunks); small files stay on v1, matching official behaviour
     // and avoiding an extra setup round-trip per small file.
+    let on_progress = |n: u64| transfer.advance(n);
     if caps.sendrecv_v2 && local_meta.len() > 64 * 1024 {
         if opts.compress && caps.sendrecv_v2_lz4 {
-            push_file_v2_lz4(stream, local, remote, |n| *total += n)
+            push_file_v2_lz4(stream, local, remote, on_progress)
         } else {
-            push_file_v2(stream, local, remote, |n| *total += n)
+            push_file_v2(stream, local, remote, on_progress)
         }
     } else {
-        push_file(stream, local, remote, |n| *total += n)
+        push_file(stream, local, remote, on_progress)
     }
 }
 
@@ -190,8 +190,7 @@ fn push_recursive<S: std::io::Read + std::io::Write + Unpin>(
     remote: &str,
     opts: PushOpts,
     caps: SyncCaps,
-    total: &mut u64,
-    skipped: &mut u64,
+    transfer: &mut Transfer,
 ) -> Result<()> {
     // Do not send SEND for directories: official adb sends full file paths only, letting adbd's
     // fixed_push_mkdir create parents. Sending `SEND dir/,16877` to an API 30
@@ -205,25 +204,9 @@ fn push_recursive<S: std::io::Read + std::io::Write + Unpin>(
         let child_remote = format!("{}/{}", remote.trim_end_matches('/'), child_name);
         let meta = std::fs::metadata(&child_local)?;
         if meta.is_dir() {
-            push_recursive(
-                stream,
-                &child_local,
-                &child_remote,
-                opts,
-                caps,
-                total,
-                skipped,
-            )?;
+            push_recursive(stream, &child_local, &child_remote, opts, caps, transfer)?;
         } else {
-            push_one(
-                stream,
-                &child_local,
-                &child_remote,
-                opts,
-                caps,
-                total,
-                skipped,
-            )?;
+            push_one(stream, &child_local, &child_remote, opts, caps, transfer)?;
         }
     }
     Ok(())

@@ -174,6 +174,7 @@ impl AdbClient {
     /// Needed by `host:connect`: official `adb connect` prints
     /// "failed to resolve host: ..." and exits 0 when resolution fails.
     pub fn host_command_raw(&mut self, service: &str) -> Result<(bool, Vec<u8>)> {
+        self.ensure_stream()?;
         let stream = self.stream.as_mut().unwrap();
         stream.write_all(&encode_local(service.as_bytes()))?;
         stream.flush()?;
@@ -181,6 +182,7 @@ impl AdbClient {
     }
 
     pub fn host_command(&mut self, service: &str) -> Result<Vec<u8>> {
+        self.ensure_stream()?;
         let stream = self.stream.as_mut().unwrap();
         stream.write_all(&encode_local(service.as_bytes()))?;
         stream.flush()?;
@@ -214,6 +216,7 @@ impl AdbClient {
     /// Select a device transport. After this, the socket expects exactly one
     /// device-service message, then switches to raw device streaming.
     pub fn transport(&mut self, serial: &str) -> Result<()> {
+        self.ensure_stream()?;
         let stream = self.stream.as_mut().unwrap();
         stream.write_all(&encode_local(format!("host:transport:{serial}").as_bytes()))?;
         stream.flush()?;
@@ -235,6 +238,7 @@ impl AdbClient {
     /// Send the device-service request (after [`transport`]). The socket then
     /// carries raw device bytes.
     pub fn open_device_service(&mut self, service: &str) -> Result<()> {
+        self.ensure_stream()?;
         let stream = self.stream.as_mut().unwrap();
         stream.write_all(&encode_local(service.as_bytes()))?;
         stream.flush()?;
@@ -250,6 +254,35 @@ impl AdbClient {
         let stream = self.stream.take().expect("stream already taken");
         let _ = stream.set_read_timeout(None);
         stream
+    }
+
+    /// Re-establish the connection to the local server.
+    ///
+    /// [`take_stream`](Self::take_stream) hands the socket to the caller, so
+    /// the client is left without one. Commands that need the socket again
+    /// afterwards (`install` pushes the APK, then runs `pm install` over a
+    /// shell) call this first; without it the next `transport()` would hit a
+    /// `None` socket and panic.
+    pub fn reconnect(&mut self) -> Result<()> {
+        let mut stream = TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).map_err(|e| {
+            crate::anyhow!("cannot reconnect to the adb server on port {ADB_SERVER_PORT}: {e}")
+        })?;
+        apply_host_timeout(&mut stream);
+        let mut client = Self {
+            stream: Some(stream),
+        };
+        client.ensure_our_server()?;
+        self.stream = client.stream;
+        Ok(())
+    }
+
+    /// Ensure a server socket is available, reconnecting if the previous one
+    /// was handed out by [`take_stream`](Self::take_stream).
+    fn ensure_stream(&mut self) -> Result<()> {
+        if self.stream.is_none() {
+            self.reconnect()?;
+        }
+        Ok(())
     }
 }
 

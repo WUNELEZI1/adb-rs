@@ -47,6 +47,22 @@ pub type USB_CONNECTION_STATUS = i32;
 pub const TRUE: BOOL = 1;
 pub const FALSE: BOOL = 0;
 
+// ===== console mode (for `adb shell` interactive sessions) =====
+
+/// Standard input handle index for `GetStdHandle`.
+pub const STD_INPUT_HANDLE: u32 = -10isize as u32;
+/// Standard output handle index for `GetStdHandle`.
+pub const STD_OUTPUT_HANDLE: u32 = -11isize as u32;
+
+/// Console mode: characters are echoed as they are typed.
+pub const ENABLE_ECHO_INPUT: u32 = 0x0004;
+/// Console mode: input is processed line by line (Enter submits the line).
+pub const ENABLE_LINE_INPUT: u32 = 0x0002;
+/// Console mode: control characters are processed (Ctrl-C etc.).
+pub const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
+/// Console mode: Ctrl-C is not reported but handled by the console itself.
+pub const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+
 /// Device access rights.
 pub const GENERIC_READ: u32 = 0x8000_0000;
 pub const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -477,6 +493,15 @@ unsafe extern "system" {
 
     /// Get the calling thread's last error code.
     pub fn GetLastError() -> u32;
+
+    /// Get the standard input handle (console mode control).
+    pub fn GetStdHandle(nstdhandle: u32) -> HANDLE;
+
+    /// Query the console mode flags of a handle.
+    pub fn GetConsoleMode(hconsolehandle: HANDLE, lpmode: *mut u32) -> BOOL;
+
+    /// Set the console mode flags of a handle.
+    pub fn SetConsoleMode(hconsolehandle: HANDLE, dwmode: u32) -> BOOL;
 }
 
 // ==================== layout assertions ====================

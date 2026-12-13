@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::client::AdbClient;
 use crate::command::resolve_serial;
+use crate::console::enable_raw_mode;
 use crate::error::Result;
 use crate::protocol::shell_v2::{ShellV2Id, encode_message, read_frames, shell_v2_service};
 use std::io::{Read, Write};
@@ -38,6 +39,14 @@ pub fn run(
     // otherwise it falls back to `shell:` (Android 5.0, for example, answers `shell,v2:` with CLSE).
     // `-x` forces v1 explicitly. Features must be queried before transport() (see client.rs).
     let use_v2 = !opts.no_exit_code && client.device_has_feature(&serial, "shell_v2");
+    // An interactive session (no command given) must disable the local console
+    // echo, otherwise every keystroke shows up twice: once from Windows and
+    // once from the device's PTY.
+    let _raw = if command.is_empty() {
+        Some(enable_raw_mode())
+    } else {
+        None
+    };
     if use_v2 {
         run_v2(client, &serial, &command.join(" "), &opts)
     } else {

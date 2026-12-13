@@ -9,6 +9,7 @@ use crate::client::AdbClient;
 use crate::command::push::SyncCaps;
 use crate::command::resolve_serial;
 use crate::error::Result;
+use crate::progress::{Elapsed, Transfer};
 use crate::protocol::pull::{pull_file, pull_file_v2, pull_file_v2_lz4};
 use crate::protocol::sync::{FileStat, sync_quit};
 
@@ -30,6 +31,7 @@ pub fn run(
     if remotes.is_empty() {
         crate::bail!("pull requires at least one remote path");
     }
+    let timer = Elapsed::start("pull").silent();
     let serial = resolve_serial(client, serial)?;
     let caps = SyncCaps::from_features(&client.device_features(&serial));
     client.transport(&serial)?;
@@ -39,7 +41,7 @@ pub fn run(
     let local_path = Path::new(local);
     let into_dir = local.ends_with('/') || remotes.len() > 1 || local_path.is_dir();
 
-    let mut total = 0u64;
+    let mut transfer = Transfer::new("pull");
     for remote in remotes {
         let stat = caps.stat(&mut stream, remote)?;
         let target = if into_dir {
@@ -52,13 +54,24 @@ pub fn run(
         } else {
             local_path.to_path_buf()
         };
-        pull_recursive(&mut stream, remote, &target, stat, opts, caps, &mut total)?;
+        pull_recursive(
+            &mut stream,
+            remote,
+            &target,
+            stat,
+            opts,
+            caps,
+            &mut transfer,
+        )?;
     }
 
     let _ = sync_quit(&mut stream);
+    transfer.finish();
     eprintln!(
-        "\npull {} path(s) -> {local} complete ({total} bytes)",
-        remotes.len()
+        "{} path(s) pulled, {total} bytes, {elapsed}",
+        remotes.len(),
+        total = transfer.total(),
+        elapsed = crate::progress::human_duration(timer.elapsed())
     );
     Ok(())
 }
@@ -70,7 +83,7 @@ fn pull_recursive<S: std::io::Read + std::io::Write + Unpin>(
     stat: FileStat,
     opts: PullOpts,
     caps: SyncCaps,
-    total: &mut u64,
+    transfer: &mut Transfer,
 ) -> Result<()> {
     if stat.is_dir() {
         std::fs::create_dir_all(local)?;
@@ -92,7 +105,7 @@ fn pull_recursive<S: std::io::Read + std::io::Write + Unpin>(
                 child_stat,
                 opts,
                 caps,
-                total,
+                transfer,
             )?;
         }
     } else {
@@ -101,14 +114,15 @@ fn pull_recursive<S: std::io::Read + std::io::Write + Unpin>(
         {
             std::fs::create_dir_all(parent)?;
         }
+        let on_progress = |n: u64| transfer.advance(n);
         if caps.sendrecv_v2 && stat.size > 64 * 1024 {
             if opts.compress && caps.sendrecv_v2_lz4 {
-                pull_file_v2_lz4(stream, remote, local, |n| *total += n)?;
+                pull_file_v2_lz4(stream, remote, local, on_progress)?;
             } else {
-                pull_file_v2(stream, remote, local, |n| *total += n)?;
+                pull_file_v2(stream, remote, local, on_progress)?;
             }
         } else {
-            pull_file(stream, remote, local, |n| *total += n)?;
+            pull_file(stream, remote, local, on_progress)?;
         }
         if opts.preserve_times && stat.mtime > 0 {
             set_mtime(local, stat.mtime);

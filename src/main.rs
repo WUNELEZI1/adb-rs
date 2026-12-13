@@ -10,10 +10,12 @@ mod error;
 mod log;
 mod client;
 mod command;
+mod console;
 mod crypto;
 mod device;
 mod i18n;
 mod pair;
+mod progress;
 mod protocol;
 mod rt;
 mod server;
@@ -541,6 +543,18 @@ fn main() -> Result<()> {
     // otherwise stay at the default `info` level).
     crate::log::init(cli.debug);
 
+    // Report how long the command took. `server` and `usb-test` are long-lived
+    // (they run until killed), so they are excluded. `push`/`pull` print their
+    // own summary line with the elapsed time, so they are excluded too.
+    let timed = !matches!(
+        &cli.command,
+        Commands::Server | Commands::UsbTest | Commands::Push { .. } | Commands::Pull { .. }
+    );
+    let mut timer = crate::progress::Elapsed::start("done");
+    if !timed {
+        timer = timer.silent();
+    }
+
     match cli.command {
         Commands::Server => {
             let auth = Arc::new(AuthKey::load_or_generate(&adb_key_path())?);
@@ -862,6 +876,9 @@ fn main() -> Result<()> {
                 Commands::Server | Commands::UsbTest => unreachable!(),
             }
         }
+    }
+    if timed {
+        timer.report();
     }
     Ok(())
 }
