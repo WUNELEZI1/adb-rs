@@ -35,6 +35,10 @@ jobs:
   windows-build:
     name: build (Windows x64 + x86)
     runs-on: windows-latest
+    env:
+      # Match the release workflow: static CRT so the built exe needs no
+      # VCRUNTIME140.dll.
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - name: Checkout
         run: git clone --depth 1 "https://github.com/${{ github.repository }}.git" .

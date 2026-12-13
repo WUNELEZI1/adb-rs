@@ -15,6 +15,21 @@ pub struct AdbClient {
     stream: Option<TcpStream>,
 }
 
+/// Default read timeout for host-level requests to the local server (ms).
+///
+/// Without it a half-dead or incompatible daemon on port 5037 makes every
+/// client call block forever — the user just sees a hung window with no
+/// output. 10 s is far longer than any local server round-trip needs.
+pub const HOST_READ_TIMEOUT_MS: u64 = 10_000;
+
+/// Set the read timeout on the server socket, ignoring failures.
+///
+/// `set_read_timeout` fails on platforms that do not support it; there the
+/// socket simply keeps its blocking behaviour.
+fn apply_host_timeout(stream: &mut TcpStream) {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(HOST_READ_TIMEOUT_MS)));
+}
+
 impl AdbClient {
     /// Connect to the local server, launching it if it is not already running.
     ///
@@ -95,6 +110,7 @@ impl AdbClient {
         let mut client = Self {
             stream: Some(stream),
         };
+        apply_host_timeout(client.stream.as_mut().unwrap());
         // Verify the daemon on 5037 is *our* server, not a foreign `adb.exe`.
         // Our client and Google's adb speak subtly different streams; talking to
         // the wrong daemon produces confusing "early eof" errors and misattributed
@@ -109,10 +125,25 @@ impl AdbClient {
         stream.write_all(&encode_local(b"host:adb-rs"))?;
         stream.flush()?;
         let mut status = [0u8; 4];
-        stream.read_exact(&mut status).context(
-            "the daemon on port 5037 closed the connection — another adb daemon \
-             (adb.exe) is likely occupying it",
-        )?;
+        stream.read_exact(&mut status).map_err(|e| {
+            // A timeout here means the daemon accepted the socket but never
+            // answered — a wedged or incompatible server. Say so plainly
+            // instead of hanging forever.
+            if e.kind() == std::io::ErrorKind::WouldBlock
+                || e.kind() == std::io::ErrorKind::TimedOut
+            {
+                crate::anyhow!(
+                    "timed out after {HOST_READ_TIMEOUT_MS} ms waiting for the adb daemon on \
+                     port {ADB_SERVER_PORT} to answer — it is not responding. Stop it \
+                     (adb kill-server) and retry."
+                )
+            } else {
+                crate::anyhow!(
+                    "the daemon on port {ADB_SERVER_PORT} closed the connection — another \
+                     adb daemon (adb.exe) is likely occupying it"
+                )
+            }
+        })?;
         if &status == b"OKAY" {
             // Our server answered the probe; consume its payload and continue.
             let _ = read_local_message(stream);
@@ -125,11 +156,15 @@ impl AdbClient {
             let hint = "adb kill-server or pkill -f 'adb.*server'";
             crate::bail!(
                 "adb-rs server is not running — another adb daemon (adb.exe) is \
-                 occupying port 5037. Stop it first (e.g. {hint}) so adb-rs can \
-                 start its own server."
+                 occupying port {ADB_SERVER_PORT}. Stop it first (e.g. {hint}) so \
+                 adb-rs can start its own server."
             )
         } else {
-            crate::bail!("unexpected response from the daemon on port 5037")
+            crate::bail!(
+                "unexpected response from the daemon on port {ADB_SERVER_PORT}: \
+                 {:?}",
+                String::from_utf8_lossy(&status)
+            )
         }
     }
 
@@ -207,8 +242,14 @@ impl AdbClient {
     }
 
     /// Take ownership of the underlying socket (for raw proxying).
+    ///
+    /// The host-level read timeout is cleared here: from this point on the
+    /// socket carries device data, and an interactive `shell` may sit idle
+    /// for minutes while the user types.
     pub fn take_stream(&mut self) -> TcpStream {
-        self.stream.take().expect("stream already taken")
+        let stream = self.stream.take().expect("stream already taken");
+        let _ = stream.set_read_timeout(None);
+        stream
     }
 }
 

@@ -7,6 +7,11 @@ on:
 permissions:
   contents: write
 
+# Static CRT: link the MSVC runtime into the binary so the published exe has
+# no VCRUNTIME140.dll dependency. Users then need nothing but Windows itself.
+env:
+  RUSTFLAGS: -C target-feature=+crt-static
+
 jobs:
   windows:
     name: build and publish
