@@ -67,8 +67,7 @@ pub fn run(
 
     let _ = sync_quit(&mut stream);
     eprintln!(
-        "
-{}",
+        "\n{}",
         crate::log::green(&format!(
             "✓ {} path(s) pulled, {total} bytes, {elapsed}",
             remotes.len(),
@@ -76,8 +75,6 @@ pub fn run(
             elapsed = crate::progress::human_duration(timer.elapsed())
         ))
     );
-    );
-    eprintln!("\n{}", crate::log::green(&format!("✓ {line}")));
     Ok(())
 }
 
