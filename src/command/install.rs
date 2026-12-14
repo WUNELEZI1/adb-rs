@@ -132,10 +132,14 @@ pub fn run_multiple(
         .ok_or_else(|| crate::anyhow!("could not parse install session id from: {out}"))?;
 
     for (apk, remote) in apks.iter().zip(&remotes) {
-        let data = std::fs::read(apk)?;
+        // Stream the APK straight to the device: `fs::read` would hold the whole
+        // file in memory, which for a multi-GB split is the difference between
+        // 1 MiB and N GiB peak RSS.
+        let size = std::fs::metadata(apk)?.len();
         let name = apk_name(apk);
-        let cmd = format!("pm install-write -S {} {} {} -", data.len(), session, name);
-        let (out, err, code) = shell_exec::capture(client, &serial, &cmd, Some(&data))?;
+        let cmd = format!("pm install-write -S {} {} {} -", size, session, name);
+        let (out, err, code) =
+            shell_exec::capture_file_stdin(client, &serial, &cmd, Path::new(apk))?;
         if code != 0 || !String::from_utf8_lossy(&out).contains("Success") {
             let detail = String::from_utf8_lossy(&err).trim().to_string();
             crate::bail!(

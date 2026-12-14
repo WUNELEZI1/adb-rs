@@ -6,7 +6,6 @@ use crate::rt::Notify;
 use std::net::TcpListener;
 
 use crate::device::DeviceManager;
-use crate::server::ADB_SERVER_PORT;
 use crate::server::dispatcher;
 
 /// Run the ADB server until `kill-server` is received or the process exits.
@@ -18,21 +17,22 @@ pub fn run_server(manager: DeviceManager, shutdown: Arc<Notify>) -> crate::error
     // `kill-server` also stops the background refresh loop).
     manager.start_monitor(shutdown.clone());
 
-    let listener = match TcpListener::bind(("127.0.0.1", ADB_SERVER_PORT)) {
+    let port = crate::server::server_port();
+    let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => l,
         Err(e) => {
             // The classic cause is another ADB daemon (Google's `adb.exe` or a
             // previous `adb-rs` instance) already bound 5037. Give a clear hint
             // instead of a cryptic "address in use".
             error!(
-                "failed to bind 127.0.0.1:{ADB_SERVER_PORT}: {e}. \
+                "failed to bind 127.0.0.1:{port}: {e}. \
                  Another ADB daemon (adb.exe or a stale adb-rs) is likely already \
-                 using port 5037. Run `adb kill-server` (or stop the other daemon) first."
+                 using port {port}. Run `adb kill-server` (or stop the other daemon) first."
             );
             return Err(e.into());
         }
     };
-    info!("adb-rs server listening on 127.0.0.1:{ADB_SERVER_PORT}");
+    info!("adb-rs server listening on 127.0.0.1:{port}");
 
     // Non-blocking accept plus short polling keeps shutdown responsive (no select in a sync runtime).
     listener.set_nonblocking(true)?;

@@ -3,11 +3,16 @@
 //! Reused by subcommands such as `uninstall` / `install-multiple` / `bugreport` that need to
 //! run a command and read the result, avoiding duplicated frame codecs.
 
+use std::fs::File;
 use std::io::{Read, Write};
+use std::path::Path;
 
 use crate::client::AdbClient;
 use crate::error::Result;
 use crate::protocol::shell_v2::{ShellV2Id, encode_message, read_frames};
+
+/// Chunk size when streaming stdin to the device.
+const STDIN_CHUNK: usize = 64 * 1024;
 
 /// Execute `command` on the given device, optionally feeding `stdin`.
 ///
@@ -23,6 +28,55 @@ pub fn capture(
     if !client.device_has_feature(serial, "shell_v2") {
         return capture_v1(client, serial, command, stdin);
     }
+    capture_v2(client, serial, command, |w| {
+        if let Some(data) = stdin
+            && !data.is_empty()
+        {
+            w.write_all(&encode_message(ShellV2Id::Stdin, data))?;
+        }
+        Ok(())
+    })
+}
+
+/// Like [`capture`], but streams a local file to the command's stdin in
+/// 64 KiB chunks instead of loading it into memory first.
+///
+/// `install-multiple` uses this so a multi-gigabyte split never has to fit in
+/// RAM — the previous `fs::read` doubled peak memory for the whole lifetime of
+/// the transfer.
+pub fn capture_file_stdin(
+    client: &mut AdbClient,
+    serial: &str,
+    command: &str,
+    path: &Path,
+) -> Result<(Vec<u8>, Vec<u8>, i32)> {
+    if !client.device_has_feature(serial, "shell_v2") {
+        return capture_v1_file(client, serial, command, path);
+    }
+    capture_v2(client, serial, command, |w| stream_frames(path, w))
+}
+
+/// Feed `path` to a shell-v2 stdin as Stdin frames.
+fn stream_frames(path: &Path, wr: &mut dyn Write) -> Result<()> {
+    let mut file = File::open(path)?;
+    let mut buf = vec![0u8; STDIN_CHUNK];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        wr.write_all(&encode_message(ShellV2Id::Stdin, &buf[..n]))?;
+    }
+    Ok(())
+}
+
+/// Open a shell-v2 raw stream, run `feed`, then close stdin and collect output.
+fn capture_v2(
+    client: &mut AdbClient,
+    serial: &str,
+    command: &str,
+    feed: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<(Vec<u8>, Vec<u8>, i32)> {
     client.transport(serial)?;
     // `raw` tells the device not to allocate a PTY, returning bytes verbatim.
     client.open_device_service(&format!("shell,v2,raw:{command}"))?;
@@ -30,11 +84,7 @@ pub fn capture(
     let mut wr = stream.try_clone()?;
     let mut rd = stream;
 
-    if let Some(data) = stdin
-        && !data.is_empty()
-    {
-        wr.write_all(&encode_message(ShellV2Id::Stdin, data))?;
-    }
+    feed(&mut wr)?;
     wr.write_all(&encode_message(ShellV2Id::CloseStdin, &[]))?;
     let _ = wr.flush();
 
@@ -65,7 +115,11 @@ fn capture_v1(
     {
         stream.write_all(data)?;
     }
-    // Shut down the write half so the device sees EOF on stdin (v1 has no CloseStdin frame).
+    read_v1_output(stream)
+}
+
+/// Shut down the write half (v1 has no CloseStdin frame) and read until EOF.
+fn read_v1_output(mut stream: std::net::TcpStream) -> Result<(Vec<u8>, Vec<u8>, i32)> {
     let _ = stream.shutdown(std::net::Shutdown::Write);
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
@@ -76,6 +130,28 @@ fn capture_v1(
         }
     }
     Ok((out, Vec::new(), 255))
+}
+
+/// v1 fallback for [`capture_file_stdin`]: raw `shell:<cmd>` stream fed from a file.
+fn capture_v1_file(
+    client: &mut AdbClient,
+    serial: &str,
+    command: &str,
+    path: &Path,
+) -> Result<(Vec<u8>, Vec<u8>, i32)> {
+    client.transport(serial)?;
+    client.open_device_service(&format!("shell:{command}"))?;
+    let mut stream = client.take_stream();
+    let mut file = File::open(path)?;
+    let mut buf = vec![0u8; STDIN_CHUNK];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        stream.write_all(&buf[..n])?;
+    }
+    read_v1_output(stream)
 }
 
 /// Execute and return stdout text; a non-zero exit code is an error (message includes stderr).

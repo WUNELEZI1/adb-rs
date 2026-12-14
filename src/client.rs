@@ -7,7 +7,6 @@ use crate::error::{Context, Result};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
-use crate::server::ADB_SERVER_PORT;
 use crate::server::packet::{encode_local, read_local_message};
 
 /// A connection to the local ADB server.
@@ -37,7 +36,8 @@ impl AdbClient {
     /// device-side USB/handshake logs are visible when `--debug` is passed to
     /// the client command.
     pub fn connect(debug: bool) -> Result<Self> {
-        let stream = match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)) {
+        let port = crate::server::server_port();
+        let stream = match TcpStream::connect(("127.0.0.1", port)) {
             Ok(s) => {
                 // The client/server hop carries many tiny request/response pairs
                 // (one per pushed file); without TCP_NODELAY Nagle plus the peer's
@@ -51,7 +51,7 @@ impl AdbClient {
                 let mut cmd = Command::new(&exe);
                 cmd.arg("server");
                 if debug {
-                    cmd.env("RUST_LOG", "adb_rs=debug");
+                    cmd.env("RUST_LOG", "adb_rs=trace");
                 }
                 // A daemon must not inherit the parent's stdio. If it does, the
                 // caller's pipe never sees EOF (e.g. `adb-rs devices | cat`
@@ -102,7 +102,7 @@ impl AdbClient {
                 let mut last = None;
                 let mut connected = None;
                 for _ in 0..25 {
-                    match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)) {
+                    match TcpStream::connect(("127.0.0.1", port)) {
                         Ok(s) => {
                             let _ = s.set_nodelay(true);
                             connected = Some(s);
@@ -144,17 +144,18 @@ impl AdbClient {
             // A timeout here means the daemon accepted the socket but never
             // answered — a wedged or incompatible server. Say so plainly
             // instead of hanging forever.
+            let port = crate::server::server_port();
             if e.kind() == std::io::ErrorKind::WouldBlock
                 || e.kind() == std::io::ErrorKind::TimedOut
             {
                 crate::anyhow!(
                     "timed out after {HOST_READ_TIMEOUT_MS} ms waiting for the adb daemon on \
-                     port {ADB_SERVER_PORT} to answer — it is not responding. Stop it \
+                     port {port} to answer — it is not responding. Stop it \
                      (adb kill-server) and retry."
                 )
             } else {
                 crate::anyhow!(
-                    "the daemon on port {ADB_SERVER_PORT} closed the connection — another \
+                    "the daemon on port {port} closed the connection — another \
                      adb daemon (adb.exe) is likely occupying it"
                 )
             }
@@ -169,14 +170,16 @@ impl AdbClient {
             let hint = "adb kill-server or taskkill /F /IM adb.exe";
             #[cfg(not(windows))]
             let hint = "adb kill-server or pkill -f 'adb.*server'";
+            let port = crate::server::server_port();
             crate::bail!(
                 "adb-rs server is not running — another adb daemon (adb.exe) is \
-                 occupying port {ADB_SERVER_PORT}. Stop it first (e.g. {hint}) so \
+                 occupying port {port}. Stop it first (e.g. {hint}) so \
                  adb-rs can start its own server."
             )
         } else {
+            let port = crate::server::server_port();
             crate::bail!(
-                "unexpected response from the daemon on port {ADB_SERVER_PORT}: \
+                "unexpected response from the daemon on port {port}: \
                  {:?}",
                 String::from_utf8_lossy(&status)
             )
@@ -279,8 +282,9 @@ impl AdbClient {
     /// shell) call this first; without it the next `transport()` would hit a
     /// `None` socket and panic.
     pub fn reconnect(&mut self) -> Result<()> {
-        let mut stream = TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).map_err(|e| {
-            crate::anyhow!("cannot reconnect to the adb server on port {ADB_SERVER_PORT}: {e}")
+        let port = crate::server::server_port();
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| {
+            crate::anyhow!("cannot reconnect to the adb server on port {port}: {e}")
         })?;
         let _ = stream.set_nodelay(true);
         apply_host_timeout(&mut stream);
