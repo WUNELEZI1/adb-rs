@@ -102,7 +102,10 @@ Run `adb-rs.exe --help` for the full list in the active language.
                                         (single event queue, sync runtime)
 ```
 
-- `src/rt.rs` — a ~260-line synchronous runtime (`Mutex + Condvar`): bounded mpsc, oneshot,
+- `src/cli.rs` — hand-written argument parser and the `Commands` enum (no clap).
+- `src/command/` — one module per subcommand family (`push`/`pull`/`ls`, `install`/`uninstall`,
+  `shell`, `sync`, `backup`/`restore`, host queries, ...).
+- `src/runtime.rs` — a ~260-line synchronous runtime (`Mutex + Condvar`): bounded mpsc, oneshot,
   `Notify`, duplex pipes. Replaces tokio entirely.
 - `src/winapi.rs` — hand-written Win32 FFI with compile-time layout assertions for x86/x64.
 - `src/transport/` — ADB framing, handshake, feature negotiation, stream multiplexing.

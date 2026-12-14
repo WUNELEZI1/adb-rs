@@ -98,7 +98,10 @@ start-server / kill-server
                                      （单事件队列，同步运行时）
 ```
 
-- `src/rt.rs` —— 约 260 行同步运行时（`Mutex + Condvar`）：有界 mpsc、oneshot、`Notify`、
+- `src/cli.rs` —— 手写参数解析器与 `Commands` 枚举（不依赖 clap）。
+- `src/command/` —— 每个子命令族一个模块（`push`/`pull`/`ls`、`install`/`uninstall`、
+  `shell`、`sync`、`backup`/`restore`、host 查询等）。
+- `src/runtime.rs` —— 约 260 行同步运行时（`Mutex + Condvar`）：有界 mpsc、oneshot、`Notify`、
   双向管道，完全替代 tokio。
 - `src/winapi.rs` —— 手写 Win32 FFI，含 x86/x64 编译期布局断言。
 - `src/transport/` —— ADB 分帧、握手、特性协商、流多路复用。

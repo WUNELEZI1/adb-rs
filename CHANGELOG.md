@@ -20,6 +20,10 @@ All notable changes to this project are documented here. The format follows
 - USB real-device verification checklist (`docs/usb-real-device-checklist.md`).
 
 ### Changed
+- Layout cleanup with no behaviour change: `command/extra.rs` is split into per-subcommand
+  modules (`host`, `remount`, `uninstall`, `bugreport`, `sideload`, `sync`, `keygen`, `backup`);
+  CLI parsing moved to `src/cli.rs`; `SyncCaps` moved to `protocol/sync.rs`; `src/rt.rs` renamed
+  to `src/runtime.rs`; `i18n::t` / `i18n::tr` renamed to `i18n::text` / `i18n::text_args`.
 - `install-multiple` streams each split to `pm install-write` stdin in 64 KiB chunks instead of
   `fs::read`-ing the whole APK: client peak RSS is ~3 MiB for a 100 MB APK regardless of size.
 - `--debug` now launches the daemon with `RUST_LOG=adb_rs=trace`, so per-message traces are shown.

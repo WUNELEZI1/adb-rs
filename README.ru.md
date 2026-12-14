@@ -102,7 +102,10 @@ start-server / kill-server
                                         (одна очередь событий, sync-рантайм)
 ```
 
-- `src/rt.rs` — синхронный рантайм (~260 строк, `Mutex + Condvar`): ограниченный mpsc,
+- `src/cli.rs` — рукописный разбор аргументов и перечисление `Commands` (без clap).
+- `src/command/` — по модулю на семейство подкоманд (`push`/`pull`/`ls`, `install`/`uninstall`,
+  `shell`, `sync`, `backup`/`restore`, host-запросы, ...).
+- `src/runtime.rs` — синхронный рантайм (~260 строк, `Mutex + Condvar`): ограниченный mpsc,
   oneshot, `Notify`, двунаправленные каналы. Полностью заменяет tokio.
 - `src/winapi.rs` — рукописные FFI Win32 с проверками раскладки на этапе компиляции (x86/x64).
 - `src/transport/` — кадрирование ADB, рукопожатие, согласование возможностей, мультиплексирование.
