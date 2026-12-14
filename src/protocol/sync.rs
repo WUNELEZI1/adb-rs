@@ -345,6 +345,51 @@ pub(crate) fn send_arg(remote: &str, mode: u32) -> String {
     format!("{remote},{mode}")
 }
 
+/// Sync extensions supported by the device (from the CNXN banner).
+#[derive(Clone, Copy, Default)]
+pub struct SyncCaps {
+    pub stat_v2: bool,
+    pub sendrecv_v2: bool,
+    pub sendrecv_v2_lz4: bool,
+    pub ls_v2: bool,
+}
+
+impl SyncCaps {
+    pub fn from_features(features: &[String]) -> Self {
+        Self {
+            stat_v2: features.iter().any(|f| f == "stat_v2"),
+            sendrecv_v2: features.iter().any(|f| f == "sendrecv_v2"),
+            sendrecv_v2_lz4: features.iter().any(|f| f == "sendrecv_v2_lz4"),
+            ls_v2: features.iter().any(|f| f == "ls_v2"),
+        }
+    }
+
+    pub fn stat<S: std::io::Read + std::io::Write + Unpin>(
+        &self,
+        stream: &mut S,
+        path: &str,
+    ) -> Result<FileStat> {
+        if self.stat_v2 {
+            sync_stat_v2(stream, path)
+        } else {
+            sync_stat(stream, path)
+        }
+    }
+
+    /// List a directory per device capability: use `LIS2` when `ls_v2` is supported, else v1 `LIST`.
+    pub fn list<S: std::io::Read + std::io::Write + Unpin>(
+        &self,
+        stream: &mut S,
+        path: &str,
+    ) -> Result<Vec<DirEntry>> {
+        if self.ls_v2 {
+            sync_list_v2(stream, path)
+        } else {
+            sync_list(stream, path)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,7 +437,7 @@ mod tests {
     fn stat_roundtrip_over_pipe() {
         // Build a fake device response on an in-memory pipe and ensure
         // sync_stat parses it.
-        let (mut client, mut dev) = crate::rt::duplex(1024);
+        let (mut client, mut dev) = crate::runtime::duplex(1024);
         let dev_task = std::thread::spawn(move || {
             // Read the STAT request (id + len + path) and echo a STAT reply.
             // The wire length is little-endian (AOSP SYNC.TXT).
@@ -424,7 +469,7 @@ mod tests {
         // DENT/DONE are `sync_dent_v1` (20-byte fixed header), while RECV's
         // DONE is `sync_data` (8 bytes). Getting this wrong desynchronises
         // the stream, so pin the exact sizes here.
-        let (mut client, mut dev) = crate::rt::duplex(1024);
+        let (mut client, mut dev) = crate::runtime::duplex(1024);
         let dev_task = std::thread::spawn(move || {
             let mut h = [0u8; 8];
             dev.read_exact(&mut h).unwrap();
@@ -506,7 +551,7 @@ mod tests {
     fn list_v2_parses_dent2_and_consumes_full_done() {
         // DNT2/DONE are sync_dent_v2 (72-byte header after id) — pin the exact
         // size so a future change cannot desynchronise the stream.
-        let (mut client, mut dev) = crate::rt::duplex(1024);
+        let (mut client, mut dev) = crate::runtime::duplex(1024);
         let dev_task = std::thread::spawn(move || {
             let mut h = [0u8; 8];
             dev.read_exact(&mut h).unwrap();
@@ -542,7 +587,7 @@ mod tests {
 
     #[test]
     fn list_reports_device_failure() {
-        let (mut client, mut dev) = crate::rt::duplex(1024);
+        let (mut client, mut dev) = crate::runtime::duplex(1024);
         let dev_task = std::thread::spawn(move || {
             let mut h = [0u8; 8];
             dev.read_exact(&mut h).unwrap();

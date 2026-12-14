@@ -10,54 +10,7 @@ use crate::command::resolve_serial;
 use crate::error::{Context, Result};
 use crate::progress::{Elapsed, Transfer};
 use crate::protocol::push::{push_file, push_file_v2, push_file_v2_lz4};
-use crate::protocol::sync::{
-    DirEntry, FileStat, sync_list, sync_list_v2, sync_quit, sync_stat, sync_stat_v2,
-};
-
-/// Sync extensions supported by the device (from the CNXN banner).
-#[derive(Clone, Copy, Default)]
-pub struct SyncCaps {
-    pub stat_v2: bool,
-    pub sendrecv_v2: bool,
-    pub sendrecv_v2_lz4: bool,
-    pub ls_v2: bool,
-}
-
-impl SyncCaps {
-    pub fn from_features(features: &[String]) -> Self {
-        Self {
-            stat_v2: features.iter().any(|f| f == "stat_v2"),
-            sendrecv_v2: features.iter().any(|f| f == "sendrecv_v2"),
-            sendrecv_v2_lz4: features.iter().any(|f| f == "sendrecv_v2_lz4"),
-            ls_v2: features.iter().any(|f| f == "ls_v2"),
-        }
-    }
-
-    pub fn stat<S: std::io::Read + std::io::Write + Unpin>(
-        &self,
-        stream: &mut S,
-        path: &str,
-    ) -> Result<FileStat> {
-        if self.stat_v2 {
-            sync_stat_v2(stream, path)
-        } else {
-            sync_stat(stream, path)
-        }
-    }
-
-    /// List a directory per device capability: use `LIS2` when `ls_v2` is supported, else v1 `LIST`.
-    pub fn list<S: std::io::Read + std::io::Write + Unpin>(
-        &self,
-        stream: &mut S,
-        path: &str,
-    ) -> Result<Vec<DirEntry>> {
-        if self.ls_v2 {
-            sync_list_v2(stream, path)
-        } else {
-            sync_list(stream, path)
-        }
-    }
-}
+use crate::protocol::sync::{SyncCaps, sync_quit};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PushOpts {
@@ -213,12 +166,4 @@ fn push_recursive<S: std::io::Read + std::io::Write + Unpin>(
         }
     }
     Ok(())
-}
-
-/// Remote stat wrapper reused by pull (keeps error messages consistent).
-pub fn remote_stat<S: std::io::Read + std::io::Write + Unpin>(
-    stream: &mut S,
-    remote: &str,
-) -> Result<FileStat> {
-    sync_stat(stream, remote)
 }

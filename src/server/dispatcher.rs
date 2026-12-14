@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::error::{Context, Result};
-use crate::rt::Notify;
+use crate::runtime::Notify;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 

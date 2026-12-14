@@ -11,7 +11,7 @@
 #[cfg(windows)]
 mod imp {
     use crate::error::{Context as _, Result};
-    use crate::rt::mpsc;
+    use crate::runtime::mpsc;
     use std::sync::Arc;
     use std::time::Duration;
 

@@ -17,7 +17,7 @@ mod i18n;
 mod pair;
 mod progress;
 mod protocol;
-mod rt;
+mod runtime;
 mod server;
 mod transport;
 mod utils;
@@ -27,7 +27,7 @@ mod winapi;
 use std::sync::Arc;
 
 use crate::error::Result;
-use crate::rt::Notify;
+use crate::runtime::Notify;
 
 use crate::auth::AuthKey;
 use crate::device::DeviceManager;
@@ -278,7 +278,7 @@ fn need(args: &SubArgs, idx: usize, name: &str, usage: &str) -> Result<String> {
     args.positional
         .get(idx)
         .cloned()
-        .ok_or_else(|| crate::anyhow!("{}", i18n::tr("missing_arg", &[usage, name])))
+        .ok_or_else(|| crate::anyhow!("{}", i18n::text_args("missing_arg", &[usage, name])))
 }
 
 fn opt_u16(args: &SubArgs, name: &str) -> Result<Option<u16>> {
@@ -658,7 +658,7 @@ fn run() -> Result<()> {
         // `emu` connects directly to the emulator console (5554) and needs no local server;
         // handled before creating a client so it still works when port 5037 is taken by official adb.
         Commands::Emu { command } => command::emu::run(&command)?,
-        Commands::Keygen { file } => command::extra::keygen(&file)?,
+        Commands::Keygen { file } => command::keygen::run(&file)?,
         Commands::Mdns { check } => {
             if check {
                 command::mdns::check()?
@@ -739,7 +739,7 @@ fn run() -> Result<()> {
                     },
                 )?,
                 Commands::Sync { list, partitions } => {
-                    command::extra::sync(&mut client, cli.serial.as_deref(), list, &partitions)?
+                    command::sync::run(&mut client, cli.serial.as_deref(), list, &partitions)?
                 }
                 Commands::Install { apk, opts } => {
                     command::install::run(&mut client, cli.serial.as_deref(), &apk, opts)?
@@ -747,48 +747,46 @@ fn run() -> Result<()> {
                 Commands::InstallMultiple { apks, opts } => {
                     command::install::run_multiple(&mut client, cli.serial.as_deref(), &apks, opts)?
                 }
-                Commands::Uninstall { keep_data, package } => command::extra::uninstall(
+                Commands::Uninstall { keep_data, package } => command::uninstall::run(
                     &mut client,
                     cli.serial.as_deref(),
                     keep_data,
                     &package,
                 )?,
-                Commands::GetState => {
-                    command::extra::get_state(&mut client, cli.serial.as_deref())?
-                }
+                Commands::GetState => command::host::get_state(&mut client, cli.serial.as_deref())?,
                 Commands::GetSerialNo => {
-                    command::extra::get_serialno(&mut client, cli.serial.as_deref())?
+                    command::host::get_serialno(&mut client, cli.serial.as_deref())?
                 }
                 Commands::GetDevPath => {
-                    command::extra::get_devpath(&mut client, cli.serial.as_deref())?
+                    command::host::get_devpath(&mut client, cli.serial.as_deref())?
                 }
-                Commands::StartServer => command::extra::start_server(&mut client)?,
+                Commands::StartServer => command::host::start_server(&mut client)?,
                 Commands::Remount { force } => {
-                    command::extra::remount(&mut client, cli.serial.as_deref(), force)?
+                    command::remount::run(&mut client, cli.serial.as_deref(), force)?
                 }
                 Commands::DisableVerity => {
-                    command::extra::verity(&mut client, cli.serial.as_deref(), true)?
+                    command::remount::verity(&mut client, cli.serial.as_deref(), true)?
                 }
                 Commands::EnableVerity => {
-                    command::extra::verity(&mut client, cli.serial.as_deref(), false)?
+                    command::remount::verity(&mut client, cli.serial.as_deref(), false)?
                 }
                 Commands::Bugreport { path } => {
-                    command::extra::bugreport(&mut client, cli.serial.as_deref(), path.as_deref())?
+                    command::bugreport::run(&mut client, cli.serial.as_deref(), path.as_deref())?
                 }
-                Commands::Usb => command::extra::usb(&mut client)?,
+                Commands::Usb => command::host::usb(&mut client)?,
                 Commands::Reconnect { target } => {
-                    command::extra::reconnect(&mut client, target.as_deref())?
+                    command::host::reconnect(&mut client, target.as_deref())?
                 }
-                Commands::Attach => command::extra::attach(&mut client)?,
-                Commands::Detach => command::extra::detach(&mut client)?,
+                Commands::Attach => command::host::attach(&mut client)?,
+                Commands::Detach => command::host::detach(&mut client)?,
                 Commands::Sideload { file } => {
-                    command::extra::sideload(&mut client, cli.serial.as_deref(), &file)?
+                    command::sideload::run(&mut client, cli.serial.as_deref(), &file)?
                 }
                 Commands::Backup { args } => {
-                    command::extra::backup(&mut client, cli.serial.as_deref(), &args)?
+                    command::backup::backup(&mut client, cli.serial.as_deref(), &args)?
                 }
                 Commands::Restore { args } => {
-                    command::extra::restore(&mut client, cli.serial.as_deref(), &args)?
+                    command::backup::restore(&mut client, cli.serial.as_deref(), &args)?
                 }
                 Commands::Reboot { mode } => {
                     command::reboot::run(&mut client, cli.serial.as_deref(), mode.as_deref())?
@@ -808,7 +806,7 @@ fn run() -> Result<()> {
                         "usb" => command::wait_for_device::WaitKind::Usb,
                         "local" => command::wait_for_device::WaitKind::Local,
                         other => {
-                            crate::bail!("{}", i18n::tr("wait_kind_unknown", &[other]))
+                            crate::bail!("{}", i18n::text_args("wait_kind_unknown", &[other]))
                         }
                     };
                     let t = timeout.map(std::time::Duration::from_secs);
@@ -842,7 +840,7 @@ fn run() -> Result<()> {
                         ReverseArgs::RemoveAll
                     } else {
                         if specs.len() != 2 {
-                            crate::bail!("{}", i18n::t("usage_reverse"));
+                            crate::bail!("{}", i18n::text("usage_reverse"));
                         }
                         ReverseArgs::Forward {
                             local: specs[0].clone(),
@@ -868,7 +866,7 @@ fn run() -> Result<()> {
                         ForwardArgs::RemoveAll
                     } else {
                         if specs.len() != 2 {
-                            crate::bail!("{}", i18n::t("usage_forward"));
+                            crate::bail!("{}", i18n::text("usage_forward"));
                         }
                         ForwardArgs::Forward {
                             local: specs[0].clone(),

@@ -4,9 +4,8 @@
 use crate::error::Result;
 
 use crate::client::AdbClient;
-use crate::command::push::SyncCaps;
 use crate::command::resolve_serial;
-use crate::protocol::sync::sync_quit;
+use crate::protocol::sync::{SyncCaps, sync_quit};
 
 #[derive(Default)]
 pub struct LsOpts {

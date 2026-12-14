@@ -6,12 +6,11 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::client::AdbClient;
-use crate::command::push::SyncCaps;
 use crate::command::resolve_serial;
 use crate::error::Result;
 use crate::progress::{Elapsed, Transfer};
 use crate::protocol::pull::{pull_file, pull_file_v2, pull_file_v2_lz4};
-use crate::protocol::sync::{FileStat, sync_quit};
+use crate::protocol::sync::{FileStat, SyncCaps, sync_quit};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PullOpts {

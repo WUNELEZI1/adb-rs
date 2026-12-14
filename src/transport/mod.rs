@@ -9,7 +9,7 @@
 pub mod usb_transport;
 
 use crate::error::{Context, Result};
-use crate::rt::{Notify, RecvTimeout, mpsc, oneshot};
+use crate::runtime::{Notify, RecvTimeout, mpsc, oneshot};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::TcpStream;

@@ -243,7 +243,7 @@ mod tests {
         let local = dir.join("hello.txt");
         std::fs::write(&local, b"hello world").unwrap();
 
-        let (mut client, mut dev) = crate::rt::duplex(1024);
+        let (mut client, mut dev) = crate::runtime::duplex(1024);
         let dev_task = std::thread::spawn(move || {
             let mut h = [0u8; 8];
             // SEND
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn terminal_status_rejects_non_okay_response() {
-        let (mut client, mut dev) = crate::rt::duplex(64);
+        let (mut client, mut dev) = crate::runtime::duplex(64);
         let dev_task = std::thread::spawn(move || {
             dev.write_all(b"DONE\0\0\0\0").unwrap();
         });
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn push_dir_wire_format_matches_aosp() {
-        let (mut client, mut dev) = crate::rt::duplex(1024);
+        let (mut client, mut dev) = crate::runtime::duplex(1024);
         let dev_task = std::thread::spawn(move || {
             let mut h = [0u8; 8];
             // SEND "<dir>/",16877
@@ -331,7 +331,7 @@ mod tests {
         std::fs::write(&local, &data).unwrap();
 
         let expected = data.clone();
-        let (mut client, mut dev) = crate::rt::duplex(1 << 20);
+        let (mut client, mut dev) = crate::runtime::duplex(1 << 20);
         let dev_task = std::thread::spawn(move || {
             let mut h = [0u8; 8];
             dev.read_exact(&mut h).unwrap();

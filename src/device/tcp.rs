@@ -1,7 +1,7 @@
 //! TCP device transport: bridges a `tokio::net::TcpStream` into the multiplexer.
 
 use crate::error::{Context, Result};
-use crate::rt::mpsc;
+use crate::runtime::mpsc;
 use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::net::TcpStream;

@@ -132,7 +132,7 @@ static MSGS: &[(&str, [&str; LANG_COUNT])] = &[
     ),
 ];
 
-pub fn t(key: &str) -> &'static str {
+pub fn text(key: &str) -> &'static str {
     let idx = lang() as usize;
     for (k, texts) in MSGS {
         if *k == key {
@@ -142,8 +142,8 @@ pub fn t(key: &str) -> &'static str {
     ""
 }
 
-pub fn tr(key: &str, args: &[&str]) -> String {
-    let mut s = t(key).to_string();
+pub fn text_args(key: &str, args: &[&str]) -> String {
+    let mut s = text(key).to_string();
     for (i, a) in args.iter().enumerate() {
         s = s.replace(&format!("{{{i}}}"), a);
     }

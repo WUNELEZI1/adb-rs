@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::Result;
-use crate::rt::Notify;
+use crate::runtime::Notify;
 use std::sync::Mutex;
 
 use crate::auth::AuthKey;

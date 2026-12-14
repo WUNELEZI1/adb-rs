@@ -134,7 +134,7 @@ mod tests {
         let data: Vec<u8> = (0..300_000usize).map(|i| (i % 251) as u8).collect();
 
         let expected = data.clone();
-        let (mut client, mut dev) = crate::rt::duplex(1 << 20);
+        let (mut client, mut dev) = crate::runtime::duplex(1 << 20);
         let dev_task = std::thread::spawn(move || {
             let mut h = [0u8; 8];
             dev.read_exact(&mut h).unwrap();
