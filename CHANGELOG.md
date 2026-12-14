@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [0.1.1] - 2026-12-12
 
 ### Added
+- `ANDROID_ADB_SERVER_PORT` overrides the daemon port, matching AOSP adb; this is what lets
+  integration tests run isolated daemons without touching 5037.
+- `tests/e2e.rs`: 11 end-to-end tests driving the real binary against `scripts/fake-adbd.py`
+  (push/pull v1/v2/LZ4, ls_v2, shell v1/v2, install/install-multiple, `--debug` traces, error paths).
+- `scripts/fake-adbd.py` grew a minimal shell (stdout/stderr/exit code separation, `pm install*`
+  sessions with streamed stdin) and full `sync:` coverage (RECV/RCV2/LIST/LIS2).
 - LZ4 compression for `push`/`pull` (`-z lz4`): a self-contained LZ4 frame encoder/decoder
   (no new crates), negotiated through `sendrecv_v2_lz4` and the `SyncFlag` bits.
 - `ls_v2` (`LIS2`/`DNT2`) with feature gating; recursive pulls reuse DENT2 metadata.
@@ -14,6 +20,9 @@ All notable changes to this project are documented here. The format follows
 - USB real-device verification checklist (`docs/usb-real-device-checklist.md`).
 
 ### Changed
+- `install-multiple` streams each split to `pm install-write` stdin in 64 KiB chunks instead of
+  `fs::read`-ing the whole APK: client peak RSS is ~3 MiB for a 100 MB APK regardless of size.
+- `--debug` now launches the daemon with `RUST_LOG=adb_rs=trace`, so per-message traces are shown.
 - LZ4 decompression is ~56% faster (block copies instead of byte-at-a-time, 675 -> 1050 MB/s).
 - The ADB write path serializes `WRTE` frames straight from the payload slice instead of building
   an intermediate `AdbMessage`, removing one full-chunk copy per packet.

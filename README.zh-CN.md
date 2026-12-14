@@ -152,7 +152,17 @@ hex、FFI、通道、协议、LZ4）也都在本仓库内实现。
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 111 个用例
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 123 个用例（112 单测 + 11 端到端）
+```
+
+`tests/e2e.rs` 用编译出的真实二进制驱动 `scripts/fake-adbd.py`——一个实现 CNXN、`sync:`（v1/v2、LZ4、ls_v2）
+和极简 shell 的 Python 测试桩——无需真机即可覆盖 push/pull/ls/shell 以及 `install-multiple`。每个用例
+拥有独立的假设备与独立的 daemon 端口（`ANDROID_ADB_SERVER_PORT`，与 AOSP adb 同名覆盖项），没有
+Python 时自动跳过。该测试桩也可手工使用：
+
+```bash
+python3 scripts/fake-adbd.py --port 0 --root /tmp/fake-root --verbose
+ANDROID_ADB_SERVER_PORT=15037 adb-rs connect 127.0.0.1:<打印出的端口>
 ```
 
 差分脚本位于 `scripts/`（`compare-matrix.py`、`cross_version.py`、`extreme2.py`、

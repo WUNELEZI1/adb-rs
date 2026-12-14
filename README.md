@@ -160,7 +160,18 @@ too.
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 111 tests
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 123 tests (112 unit + 11 e2e)
+```
+
+`tests/e2e.rs` drives the compiled binary against `scripts/fake-adbd.py`, a small Python stub
+that implements CNXN, `sync:` (v1/v2, LZ4, ls_v2) and a minimal shell, so push/pull/ls/shell and
+`install-multiple` are covered without hardware. Each test gets its own fake device and its own
+daemon port (`ANDROID_ADB_SERVER_PORT`, same override as AOSP adb) and skips cleanly when Python
+is unavailable. The stub can also be used by hand:
+
+```bash
+python3 scripts/fake-adbd.py --port 0 --root /tmp/fake-root --verbose
+ANDROID_ADB_SERVER_PORT=15037 adb-rs connect 127.0.0.1:<printed port>
 ```
 
 Differential scripts live in `scripts/` (`compare-matrix.py`, `cross_version.py`, `extreme2.py`,
