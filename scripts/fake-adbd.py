@@ -125,7 +125,32 @@ def serve_sync(conn, local_id, remote_id, root, log):
                     send_msg(conn, A_WRTE, remote_id, local_id, b"STAT" + body)
                 else:
                     send_msg(conn, A_WRTE, remote_id, local_id,
-                             b"FAIL" + struct.pack("<I", 10) + b"no such file")
+                             b"FAIL" + struct.pack("<I", 12) + b"no such file")
+
+            elif msg_id == b"STA2":
+                path = payload.decode(errors="replace").rstrip("\0")
+                full = os.path.join(root, path.lstrip("/"))
+                log(f"STA2 {path}")
+                if os.path.exists(full):
+                    st = os.stat(full)
+                    body = struct.pack(
+                        "<IQQIIIIQQQQ",
+                        0,
+                        st.st_dev,
+                        st.st_ino,
+                        st.st_mode,
+                        st.st_nlink,
+                        st.st_uid,
+                        st.st_gid,
+                        st.st_size,
+                        int(st.st_atime),
+                        int(st.st_mtime),
+                        int(st.st_ctime),
+                    )
+                    send_msg(conn, A_WRTE, remote_id, local_id, b"STA2" + body)
+                else:
+                    send_msg(conn, A_WRTE, remote_id, local_id,
+                             b"FAIL" + struct.pack("<I", 12) + b"no such file")
 
             elif msg_id in (b"SEND", b"SND2"):
                 spec = payload.decode(errors="replace")
@@ -219,6 +244,7 @@ def main():
     log(f"listening on 127.0.0.1:{port}, root={root}")
     while True:
         conn, addr = srv.accept()
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         threading.Thread(target=handle, args=(conn, addr, root, log), daemon=True).start()
 
 
