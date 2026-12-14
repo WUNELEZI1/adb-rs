@@ -44,6 +44,7 @@ pub fn run_server(manager: DeviceManager, shutdown: Arc<Notify>) -> crate::error
         match listener.accept() {
             Ok((stream, _)) => {
                 stream.set_nonblocking(false)?;
+                let _ = stream.set_nodelay(true);
                 let mgr = manager.clone();
                 let sd = shutdown.clone();
                 std::thread::spawn(move || {

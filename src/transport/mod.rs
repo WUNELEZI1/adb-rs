@@ -953,7 +953,10 @@ fn bridge_reverse(
     in_rx: mpsc::Receiver<Option<Vec<u8>>>,
 ) {
     let sock = match TcpStream::connect(spec) {
-        Ok(s) => s,
+        Ok(s) => {
+            let _ = s.set_nodelay(true);
+            s
+        }
         Err(e) => {
             warn!("reverse connect to {spec} failed: {e:#}");
             let _ = cmd_tx.send(ActorCmd::CloseStream { local_id });

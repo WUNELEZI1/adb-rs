@@ -38,7 +38,13 @@ impl AdbClient {
     /// the client command.
     pub fn connect(debug: bool) -> Result<Self> {
         let stream = match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)) {
-            Ok(s) => s,
+            Ok(s) => {
+                // The client/server hop carries many tiny request/response pairs
+                // (one per pushed file); without TCP_NODELAY Nagle plus the peer's
+                // delayed ACK turns each one into a ~40 ms stall.
+                let _ = s.set_nodelay(true);
+                s
+            }
             Err(_) => {
                 let exe = std::env::current_exe().context("locate current executable")?;
                 // Launch our own binary in server mode.
@@ -98,6 +104,7 @@ impl AdbClient {
                 for _ in 0..25 {
                     match TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)) {
                         Ok(s) => {
+                            let _ = s.set_nodelay(true);
                             connected = Some(s);
                             break;
                         }
@@ -275,6 +282,7 @@ impl AdbClient {
         let mut stream = TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).map_err(|e| {
             crate::anyhow!("cannot reconnect to the adb server on port {ADB_SERVER_PORT}: {e}")
         })?;
+        let _ = stream.set_nodelay(true);
         apply_host_timeout(&mut stream);
         let mut client = Self {
             stream: Some(stream),
