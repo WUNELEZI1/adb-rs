@@ -24,7 +24,7 @@ pub const VERSION: u8 = 1;
 pub const TYPE_SPAKE2_MSG: u8 = 0;
 pub const TYPE_PEER_INFO: u8 = 1;
 
-/// `PeerInfoType`。
+/// `PeerInfoType`.
 pub const PEER_RSA_PUB_KEY: u8 = 0;
 pub const PEER_DEVICE_GUID: u8 = 1;
 

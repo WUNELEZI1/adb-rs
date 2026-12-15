@@ -24,6 +24,9 @@ use sha2::{Digest, Sha256};
 use crate::crypto::aes_gcm::Aes128Gcm;
 use crate::error::{Context, Result};
 
+mod keys;
+use keys::*;
+
 const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
 const GROUP_X25519: u16 = 0x001d;
 const SIG_RSA_PSS_RSAE_SHA256: u16 = 0x0804;
@@ -37,33 +40,6 @@ const HS_CERTIFICATE: u8 = 11;
 const HS_CERTIFICATE_REQUEST: u8 = 13;
 const HS_CERTIFICATE_VERIFY: u8 = 15;
 const HS_FINISHED: u8 = 20;
-
-fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
-    crate::crypto::hkdf_extract(salt, ikm)
-}
-
-/// `HKDF-Expand-Label(secret, label, context, len)`。
-fn expand_label(secret: &[u8], label: &str, context: &[u8], len: usize) -> Vec<u8> {
-    let mut info = Vec::with_capacity(label.len() + context.len() + 12);
-    let full = format!("tls13 {label}");
-    info.extend_from_slice(&(len as u16).to_be_bytes());
-    info.push(full.len() as u8);
-    info.extend_from_slice(full.as_bytes());
-    info.push(context.len() as u8);
-    info.extend_from_slice(context);
-
-    let mut out = vec![0u8; len];
-    crate::crypto::hkdf_expand(secret, &info, &mut out);
-    out
-}
-
-/// `Derive-Secret`: `transcript_hash` must **already** be a Transcript-Hash result;
-/// hashing it again here would double-hash.
-fn derive_secret(secret: &[u8], label: &str, transcript_hash: &[u8]) -> [u8; 32] {
-    expand_label(secret, label, transcript_hash, 32)
-        .try_into()
-        .unwrap()
-}
 
 /// One TLS record (after decryption): content + inner type.
 struct Record {
@@ -570,127 +546,5 @@ fn build_cert_verify(sig: &[u8]) -> Vec<u8> {
     v
 }
 
-fn key_of(secret: &[u8]) -> [u8; 16] {
-    expand_label(secret, "key", &[], 16).try_into().unwrap()
-}
-
-fn iv_of(secret: &[u8]) -> [u8; 12] {
-    expand_label(secret, "iv", &[], 12).try_into().unwrap()
-}
-
-/// TLS 1.3 nonce = iv XOR the 64-bit sequence number, left-padded.
-fn make_nonce(iv: &[u8; 12], seq: u64) -> [u8; 12] {
-    let mut n = *iv;
-    let s = seq.to_be_bytes();
-    for i in 0..8 {
-        n[4 + i] ^= s[i];
-    }
-    n
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// TLS 1.3 exporter (BoringSSL `tls13_export_keying_material`, two-layer structure).
-/// Extracted as a pure function for fixed-vector regression tests.
-fn derive_exporter(exporter_master: &[u8; 32], len: usize) -> Vec<u8> {
-    let empty_hash = Sha256::digest([]);
-    // The first-layer label is "adb-label\0" (10 bytes, including the trailing NUL); see export_keying_material.
-    let derived = expand_label(exporter_master, "adb-label\0", &empty_hash, 32);
-    expand_label(&derived, "exporter", &empty_hash, len)
-}
-
-fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
-    crate::crypto::hmac_sha256(key, data).to_vec()
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nonce_xors_sequence_into_last_eight_bytes() {
-        let iv = [0x11u8; 12];
-        let n0 = make_nonce(&iv, 0);
-        assert_eq!(n0, iv);
-        let n1 = make_nonce(&iv, 1);
-        assert_eq!(&n1[4..], &[0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x10]);
-    }
-
-    #[test]
-    fn expand_label_matches_rfc8448_vectors_shape() {
-        // Only length and determinism are checked; correctness is proven by the end-to-end handshake.
-        let secret = [7u8; 32];
-        let a = expand_label(&secret, "key", &[], 16);
-        let b = expand_label(&secret, "key", &[], 16);
-        assert_eq!(a, b);
-        assert_eq!(a.len(), 16);
-        assert_ne!(a, expand_label(&secret, "iv", &[], 16));
-    }
-
-    #[test]
-    fn key_schedule_matches_rfc8448() {
-        // The first three steps of RFC 8448 "Simple 1-RTT Handshake" precisely validate the HKDF implementation.
-        let early = hkdf_extract(&[], &[0u8; 32]);
-        assert_eq!(
-            hex(&early),
-            "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a"
-        );
-        let empty_hash = Sha256::digest([]);
-        let derived = expand_label(&early, "derived", &empty_hash, 32);
-        assert_eq!(
-            hex(&derived),
-            "6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba"
-        );
-        let ecdhe = (0..32)
-            .map(|i| {
-                u8::from_str_radix(
-                    &"8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d"
-                        [i * 2..i * 2 + 2],
-                    16,
-                )
-                .unwrap()
-            })
-            .collect::<Vec<u8>>();
-        let hs = hkdf_extract(&derived, &ecdhe);
-        assert_eq!(
-            hex(&hs),
-            "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac"
-        );
-    }
-
-    #[test]
-    fn exporter_matches_boringssl_two_layer_vector() {
-        // Generated with the byte-level logic of BoringSSL `CRYPTO_tls13_hkdf_expand_label` (cross-checked
-        // against ssl/tls13_enc.cc and crypto/fipsmodule/tls/kdf.cc.inc).
-        // Key: the first-layer label must be "adb-label\0" (10 bytes incl. NUL), matching AOSP
-        // SSL_export_keying_material(..., "adb-label", sizeof=10, ...).
-        let es: [u8; 32] = (0..32u8).collect::<Vec<_>>().try_into().unwrap();
-        let out = derive_exporter(&es, 64);
-        assert_eq!(
-            hex(&out),
-            "a9eec854537abce7224ba7ac1e0edb2da159716433c843df09ae9c09bdb073e48\
-             5ad61d89ec37f0e2a654b852b92aeeebb480345282e7ed5549d3146b04c5ebb"
-        );
-        // An empty label exports a completely different value -- the previous pairing failure; guard against regression.
-        let empty_hash = Sha256::digest([]);
-        let wrong = expand_label(
-            &expand_label(&es, "", &empty_hash, 32),
-            "exporter",
-            &empty_hash,
-            64,
-        );
-        assert_ne!(out, wrong);
-    }
-
-    #[test]
-    fn client_hello_has_expected_shape() {
-        let ch = build_client_hello(&[1u8; 32], &[2u8; 32], &[3u8; 32]);
-        assert_eq!(ch[0], HS_CLIENT_HELLO);
-        let body_len = u32::from_be_bytes([0, ch[1], ch[2], ch[3]]) as usize;
-        assert_eq!(body_len + 4, ch.len());
-        // legacy_version must be 0x0303
-        assert_eq!(&ch[4..6], &[0x03, 0x03]);
-    }
-}
+mod tests;

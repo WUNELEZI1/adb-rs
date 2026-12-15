@@ -144,7 +144,7 @@ impl Spake2 {
             order = shl1(&order);
         }
 
-        // P = private_key * B，mask = password_scalar * (M|N)，P* = P + mask
+        // P = private_key * B, mask = password_scalar * (M|N), P* = P + mask
         let p = EdwardsPoint::mul_base(&Scalar::from_bytes_mod_order(private_key));
         let mask = scalarmult(
             &if role == Role::Client {

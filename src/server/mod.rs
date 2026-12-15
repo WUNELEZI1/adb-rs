@@ -4,6 +4,7 @@ pub mod dispatcher;
 pub mod listener;
 pub mod packet;
 pub mod parser;
+mod proxy;
 
 pub use listener::run_server;
 

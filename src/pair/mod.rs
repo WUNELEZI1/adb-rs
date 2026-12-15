@@ -21,7 +21,7 @@ use packet::{
 use spake2::{Role, Spake2};
 use tls::TlsClient;
 
-/// `adb pair <host:port> <code>`。
+/// `adb pair <host:port> <code>`.
 ///
 /// On success the device stores our ADB public key, so later `connect` calls need no prompt.
 pub fn run(host_port: &str, code: &str) -> Result<()> {
