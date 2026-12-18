@@ -239,12 +239,17 @@ fn run() -> Result<()> {
                     remote,
                     sync,
                     compress,
+                    dry_run,
                 } => command::push::run(
                     &mut client,
                     cli.serial.as_deref(),
                     &locals,
                     &remote,
-                    command::push::PushOpts { sync, compress },
+                    command::push::PushOpts {
+                        sync,
+                        compress,
+                        dry_run,
+                    },
                 )?,
                 Commands::Pull {
                     remotes,
@@ -276,6 +281,13 @@ fn run() -> Result<()> {
                     keep_data,
                     &package,
                 )?,
+                Commands::ServerStatus => command::track::server_status(&mut client)?,
+                Commands::TrackDevices { format } => {
+                    command::track::track_devices(&mut client, format)?
+                }
+                Commands::TrackApp { binary } => {
+                    command::track::track_app(&mut client, cli.serial.as_deref(), binary)?
+                }
                 Commands::GetState => command::host::get_state(&mut client, cli.serial.as_deref())?,
                 Commands::GetSerialNo => {
                     command::host::get_serialno(&mut client, cli.serial.as_deref())?

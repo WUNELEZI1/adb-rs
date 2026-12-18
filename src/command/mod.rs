@@ -26,6 +26,7 @@ pub mod shell_exec;
 pub mod sideload;
 pub mod sync;
 pub mod tcpip;
+pub mod track;
 pub mod uninstall;
 pub mod wait_for_device;
 

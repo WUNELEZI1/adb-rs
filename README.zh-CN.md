@@ -32,12 +32,12 @@
 | --- | --- |
 | 传输 | WinUSB / `androidusb.sys`（自声明 FFI）USB，以及 TCP 上的 ADB |
 | 协议 | CNXN/AUTH/OPEN/WRTE/OKAY/CLSE/FAIL、host 服务、forward 与 reverse |
-| 文件传输 | SYNC v1/v2（`sendrecv_v2`、`stat_v2`、`-z lz4` 压缩）、递归 push/pull、`--sync`、`-a` |
+| 文件传输 | SYNC v1/v2（`sendrecv_v2`、`stat_v2`、`-z lz4` 压缩）、递归 push/pull、符号链接、`--sync`、`-n` 干跑、`-a` |
 | Shell | `shell_v2`（stdout/stderr 分离 + 退出码）、PTY、stdin 转发 |
 | 配对 | Android 11+ `pair`（TLS 1.3 + SPAKE2 + AES-128-GCM） |
 | 发现 | `mdns check` / `mdns services`（mDNS PTR/SRV/A） |
 | 国际化 | 默认英文；`--language` / `ADB_LANG` 支持 zh-CN、fr、ru、es、ar |
-| 其他 | `backup`/`restore`、`install-multiple`、`bugreport`、`sideload`、`keygen`、`emu` |
+| 其他 | `backup`/`restore`、`install-multiple`、APEX 流式安装、`bugreport`、`sideload`、`keygen`、`emu`、`server-status`、`track-devices`/`track-app` protobuf |
 
 ## 快速开始
 
@@ -62,9 +62,9 @@ devices [-l]                列出设备（-l 含 product/model/device/transport
 connect <host:port>         连接 TCP 设备
 disconnect [host:port]      断开指定或全部 TCP 设备
 shell [cmd...]              交互式 shell 或单条命令（shell v2）
-push <local> <remote>       推送文件或目录
+push [-n] [--sync] [-z lz4] <local> <remote>  推送文件、目录或符号链接
 pull <remote> <local>       拉取文件或目录
-install [-rdsg] [--instant] <apk>
+install [-rdsg] [--instant] <apk|apex>
 install-multiple <apk>...   分包安装（split APK）
 uninstall [-k] <pkg>
 bugreport [path]            生成诊断包并拉回

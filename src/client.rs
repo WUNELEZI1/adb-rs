@@ -211,6 +211,29 @@ impl AdbClient {
         Ok(data)
     }
 
+    /// Open a streaming host service (`host:track-devices*`): send the request,
+    /// consume the `OKAY` status and hand back the raw stream for frame reads.
+    pub fn open_host_stream(&mut self, service: &str) -> Result<TcpStream> {
+        self.ensure_stream()?;
+        let stream = self.stream.as_mut().unwrap();
+        stream.write_all(&encode_local(service.as_bytes()))?;
+        stream.flush()?;
+        let mut status = [0u8; 4];
+        stream
+            .read_exact(&mut status)
+            .context("adb server closed the connection unexpectedly")?;
+        if &status == b"OKAY" {
+            let stream = self.stream.take().expect("stream already taken");
+            let _ = stream.set_read_timeout(None);
+            Ok(stream)
+        } else if &status == b"FAIL" {
+            let msg = read_local_message(stream)?;
+            crate::bail!("adb: {}", String::from_utf8_lossy(&msg))
+        } else {
+            crate::bail!("adb: bad status {:?}", status)
+        }
+    }
+
     /// Features advertised by the device (from the CNXN banner); empty on failure.
     pub fn device_features(&mut self, serial: &str) -> Vec<String> {
         match self.host_command(&format!("host:device-features:{serial}")) {

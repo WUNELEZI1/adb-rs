@@ -11,11 +11,13 @@ use std::net::{TcpListener, TcpStream};
 use crate::device::DeviceManager;
 use crate::device::state::ConnectionKind;
 use crate::protocol::host::{
-    features, parse_target_addr, render_device_list, render_device_list_long,
+    features, host_features, parse_target_addr, render_device_list, render_device_list_long,
+    server_status,
 };
 use crate::server::packet::{encode_fail, read_local_message, write_okay_data};
 use crate::server::parser::{HostService, WaitForKind, parse_host};
 use crate::server::proxy::{proxy_device, proxy_stream};
+use crate::server::tracker;
 
 /// One registered `forward` entry, owned by the server process.
 struct ForwardEntry {
@@ -73,32 +75,19 @@ pub fn handle_connection(
                 let list = render_device_list_long(&manager);
                 write_okay_data(&mut stream, list.as_bytes())?;
             }
-            HostService::TrackDevices => {
-                // Emit an initial OKAY (no payload); thereafter re-emit the
-                // device list on every change to the managed set until the
-                // client disconnects or the server shuts down.
-                stream.write_all(b"OKAY")?;
-                stream.flush()?;
-                let mut last = render_device_list(&manager);
-                stream.write_all(last.as_bytes())?;
-                stream.flush()?;
-                // Sync version: compare the device list every 150 ms instead of Notify wakeups.
-                loop {
-                    if shutdown.is_set() {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(150));
-                    let now = render_device_list(&manager);
-                    if now != last {
-                        stream.write_all(now.as_bytes())?;
-                        stream.flush()?;
-                        last = now;
-                    }
-                }
+            HostService::TrackDevices(format) => {
+                tracker::run(stream, &manager, &shutdown, format)?;
                 break;
             }
             HostService::Features => {
                 write_okay_data(&mut stream, features().as_bytes())?;
+            }
+            HostService::HostFeatures => {
+                write_okay_data(&mut stream, host_features().as_bytes())?;
+            }
+            HostService::ServerStatus => {
+                let bytes = server_status().encode();
+                write_okay_data(&mut stream, &bytes)?;
             }
             HostService::Connect(target) => {
                 handle_connect(&mut stream, &manager, &target)?;

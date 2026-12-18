@@ -50,6 +50,10 @@ impl InstallOpts {
     }
 }
 
+fn is_apex(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".apex")
+}
+
 fn apk_name(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -84,6 +88,10 @@ pub fn run(
     opts: InstallOpts,
 ) -> Result<()> {
     let serial = resolve_serial(client, serial)?;
+    check_apk(apk)?;
+    if is_apex(apk) {
+        return install_apex_stream(client, &serial, apk, opts);
+    }
     let remote = push_apk(client, &serial, apk)?;
     let cmd = format!("pm install {}{remote}", opts.pm_flags());
     let (out, err, code) = shell_exec::capture(client, &serial, &cmd, None)?;
@@ -101,6 +109,35 @@ pub fn run(
     Ok(())
 }
 
+/// `adb install foo.apex`: AOSP only supports APEX through streamed install
+/// (`cmd package install -S <size> --apex` with the package on stdin). The
+/// device must advertise the `apex` feature.
+fn install_apex_stream(
+    client: &mut AdbClient,
+    serial: &str,
+    apk: &str,
+    opts: InstallOpts,
+) -> Result<()> {
+    if !client.device_has_feature(serial, "apex") {
+        crate::bail!(".apex is not supported on the target device");
+    }
+    let size = std::fs::metadata(apk)?.len();
+    let cmd = format!("cmd package install {}-S {} --apex", opts.pm_flags(), size);
+    let (out, err, code) = shell_exec::capture_file_stdin(client, serial, &cmd, Path::new(apk))?;
+    let text = String::from_utf8_lossy(&out).into_owned();
+    print!("{text}");
+    if code != 0 || !text.contains("Success") {
+        let err_text = String::from_utf8_lossy(&err);
+        let reason = err_text
+            .lines()
+            .next()
+            .or_else(|| text.lines().next())
+            .unwrap_or("apex install did not report Success");
+        crate::bail!("install failed: {}", reason.trim());
+    }
+    Ok(())
+}
+
 /// `adb install-multiple [-lrtsdpg] [--instant] <apk>...`
 ///
 /// Session-based PackageManager install: `install-create` -> `install-write`
@@ -113,6 +150,9 @@ pub fn run_multiple(
 ) -> Result<()> {
     if apks.is_empty() {
         crate::bail!("install-multiple requires at least one APK");
+    }
+    if apks.iter().any(|p| is_apex(p)) {
+        crate::bail!("APEX packages are not compatible with install-multiple");
     }
     let serial = resolve_serial(client, serial)?;
 

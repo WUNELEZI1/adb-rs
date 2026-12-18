@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 
 use crate::error::Result;
+use crate::protocol::proto::messages::ServerStatus;
 
 use crate::device::DeviceManager;
 
@@ -81,8 +82,40 @@ pub fn features() -> &'static str {
     // the *device's* banner: AOSP intersects both feature sets in `CanUseFeature`, so a peer
     // that checks the intersection would otherwise refuse the flag we send.
     //
-    // Deliberately absent: abb/abb_exec (needs fd passing over the socket), apex, app_info,
-    // track_app, devicetracker_proto_format, openscreen_mdns, server_status, delayed_ack,
-    // push_sync, fixed_push_symlink_timestamp, sendrecv_v2_brotli/zstd, dry_run_send.
-    "shell_v2,stat_v2,ls_v2,cmd,remount_shell,devraw,fixed_push_mkdir,sendrecv_v2,sendrecv_v2_lz4"
+    // Deliberately absent: abb/abb_exec (needs fd passing over the socket),
+    // openscreen_mdns, delayed_ack, sendrecv_v2_brotli/zstd, libusb.
+    // `push_sync` is a host-tool capability and lives in `host:host-features`, not here.
+    "shell_v2,stat_v2,ls_v2,cmd,remount_shell,devraw,fixed_push_mkdir,sendrecv_v2,sendrecv_v2_lz4,sendrecv_v2_dry_run_send,fixed_push_symlink_timestamp,apex,track_app,devicetracker_proto_format,app_info,server_status"
+}
+
+/// Features the *host tool* itself implements (`host:host-features`).
+pub fn host_features() -> String {
+    format!("{},push_sync", features())
+}
+
+/// Build the `AdbServerStatus` reported by `host:server-status`.
+pub fn server_status() -> ServerStatus {
+    let current_exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let burst = std::env::var_os("ADB_BURST_MODE").is_some_and(|v| v == "1");
+    ServerStatus {
+        // adb-rs uses WinUSB directly on Windows, matching AOSP's native backend.
+        usb_backend: 1,
+        usb_backend_forced: std::env::var_os("ADB_LIBUSB").is_some(),
+        mdns_backend: 2,
+        mdns_backend_forced: std::env::var_os("ADB_MDNS_OPENSCREEN").is_some(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        build: String::new(),
+        executable_absolute_path: current_exe,
+        log_absolute_path: String::new(),
+        os: std::env::consts::OS.to_string(),
+        trace_level: Some(if crate::log::debug_enabled() {
+            "all".to_string()
+        } else {
+            "off".to_string()
+        }),
+        burst_mode: Some(burst),
+        mdns_enabled: Some(true),
+    }
 }

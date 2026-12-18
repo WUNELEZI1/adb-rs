@@ -3,6 +3,7 @@
 pub mod exec;
 pub mod host;
 pub mod lz4;
+pub mod proto;
 pub mod pull;
 pub mod push;
 pub mod shell;

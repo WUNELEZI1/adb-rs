@@ -39,6 +39,7 @@ pub enum Commands {
         remote: String,
         sync: bool,
         compress: bool,
+        dry_run: bool,
     },
     Pull {
         remotes: Vec<String>,
@@ -61,6 +62,13 @@ pub enum Commands {
     Uninstall {
         keep_data: bool,
         package: String,
+    },
+    ServerStatus,
+    TrackDevices {
+        format: command::track::TrackDevicesFormat,
+    },
+    TrackApp {
+        binary: bool,
     },
     GetState,
     GetSerialNo,
@@ -340,7 +348,7 @@ pub(crate) fn parse_cli(raw: &[String]) -> Result<Cli> {
         },
         "push" => {
             if p.len() < 2 {
-                crate::bail!("usage: adb-rs push [--sync] [-z lz4] LOCAL... REMOTE");
+                crate::bail!("usage: adb-rs push [--sync] [-n] [-z lz4] LOCAL... REMOTE");
             }
             let (locals, rest) = p.split_at(p.len() - 1);
             Commands::Push {
@@ -348,6 +356,7 @@ pub(crate) fn parse_cli(raw: &[String]) -> Result<Cli> {
                 remote: rest[0].clone(),
                 sync: args.has(&["--sync"]),
                 compress: compression_flag(&args)?,
+                dry_run: args.has(&["-n", "--dry-run"]),
             }
         }
         "pull" => {
@@ -382,6 +391,22 @@ pub(crate) fn parse_cli(raw: &[String]) -> Result<Cli> {
         "uninstall" => Commands::Uninstall {
             keep_data: args.has(&["-k"]),
             package: need(&args, 0, "package", "uninstall")?,
+        },
+        "server-status" => Commands::ServerStatus,
+        "track-devices" => {
+            let format = if args.has(&["-l"]) {
+                command::track::TrackDevicesFormat::Long
+            } else if args.has(&["--proto-text"]) {
+                command::track::TrackDevicesFormat::ProtoText
+            } else if args.has(&["--proto-binary"]) {
+                command::track::TrackDevicesFormat::ProtoBinary
+            } else {
+                command::track::TrackDevicesFormat::Plain
+            };
+            Commands::TrackDevices { format }
+        }
+        "track-app" => Commands::TrackApp {
+            binary: args.has(&["--proto-binary"]),
         },
         "get-state" => Commands::GetState,
         "get-serialno" => Commands::GetSerialNo,

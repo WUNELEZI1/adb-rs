@@ -351,6 +351,8 @@ pub struct SyncCaps {
     pub stat_v2: bool,
     pub sendrecv_v2: bool,
     pub sendrecv_v2_lz4: bool,
+    pub sendrecv_v2_dry_run_send: bool,
+    pub fixed_push_symlink_timestamp: bool,
     pub ls_v2: bool,
 }
 
@@ -360,6 +362,10 @@ impl SyncCaps {
             stat_v2: features.iter().any(|f| f == "stat_v2"),
             sendrecv_v2: features.iter().any(|f| f == "sendrecv_v2"),
             sendrecv_v2_lz4: features.iter().any(|f| f == "sendrecv_v2_lz4"),
+            sendrecv_v2_dry_run_send: features.iter().any(|f| f == "sendrecv_v2_dry_run_send"),
+            fixed_push_symlink_timestamp: features
+                .iter()
+                .any(|f| f == "fixed_push_symlink_timestamp"),
             ls_v2: features.iter().any(|f| f == "ls_v2"),
         }
     }

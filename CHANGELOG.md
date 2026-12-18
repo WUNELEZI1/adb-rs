@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Feature parity batch: `sendrecv_v2_dry_run_send` (`push -n/--dry-run`), `fixed_push_symlink_timestamp`
+  (symlink push with preserved mtime), `track_app` / `app_info` (`track-app`, protobuf decoding),
+  `devicetracker_proto_format` (`track-devices [--proto-binary|--proto-text]`),
+  `server_status` (`server-status`), `apex` (streamed `install foo.apex`) and `push_sync`
+  (`host:host-features`).
+- Hand-written protobuf wire codec (`protocol/proto/`) with no new crate dependency.
+- `tests/features_e2e.rs`: end-to-end coverage for the new features against `scripts/fake-adbd.py`.
+
 ## [0.1.1] - 2026-12-12
 
 ### Added

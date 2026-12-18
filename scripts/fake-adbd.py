@@ -45,6 +45,7 @@ A_VERSION = 0x01000001
 
 SYNC_DATA_MAX = 64 * 1024
 SYNC_FLAG_LZ4 = 0x2
+SYNC_FLAG_DRY_RUN = 0x80000000
 
 DEFAULT_FEATURES = [
     "cmd",
@@ -53,6 +54,13 @@ DEFAULT_FEATURES = [
     "ls_v2",
     "sendrecv_v2",
     "sendrecv_v2_lz4",
+    "sendrecv_v2_dry_run_send",
+    "fixed_push_symlink_timestamp",
+    "apex",
+    "track_app",
+    "devicetracker_proto_format",
+    "app_info",
+    "server_status",
 ]
 
 try:
@@ -141,10 +149,29 @@ def rel_path(root, path):
 def serve_sync(conn, dev_id, host_id, root, maxdata, log):
     buf = b""
     send_file = None
+    link_buf = None
+    send_path = ""
+    dry_run = False
     flags = 0
     decoder = None
     setup = None  # "SND2" -> 12-byte setup follows, "RCV2" -> 8-byte flags follow
     current_path = ""
+
+    def begin_send(path, mode, fl, dry):
+        nonlocal send_file, link_buf, send_path, dry_run, flags, decoder
+        flags = fl & ~SYNC_FLAG_DRY_RUN
+        dry_run = dry
+        send_path = rel_path(root, path)
+        decoder = None
+        send_file = None
+        link_buf = None
+        log(f"send begin {path} mode={mode:o} flags={fl:#x} dry_run={dry}")
+        if not dry:
+            os.makedirs(os.path.dirname(send_path), exist_ok=True)
+            if (mode & 0o170000) == 0o120000:
+                link_buf = bytearray()
+            else:
+                send_file = open(send_path, "wb")
 
     while True:
         cmd, a0, a1, data = conn.read_msg()
@@ -163,10 +190,11 @@ def serve_sync(conn, dev_id, host_id, root, maxdata, log):
             if setup == "SND2":
                 if len(buf) < 12:
                     break
-                mode, flags = struct.unpack("<II", buf[4:12])
+                mode, fl = struct.unpack("<II", buf[4:12])
                 buf = buf[12:]
                 setup = None
-                log(f"SND2 setup mode={mode:o} flags={flags}")
+                log(f"SND2 setup mode={mode:o} flags={fl}")
+                begin_send(current_path, mode, fl, bool(fl & SYNC_FLAG_DRY_RUN))
                 continue
 
             if setup == "RCV2":
@@ -212,6 +240,7 @@ def serve_sync(conn, dev_id, host_id, root, maxdata, log):
             length = struct.unpack("<I", buf[4:8])[0]
             if msg_id == b"DONE":
                 # DONE carries the mtime in the length field and has no payload.
+                done_mtime = length
                 buf = buf[8:]
                 payload = b""
             else:
@@ -245,38 +274,53 @@ def serve_sync(conn, dev_id, host_id, root, maxdata, log):
 
             elif msg_id in (b"SEND", b"SND2"):
                 spec = payload.decode(errors="replace")
-                path = spec.rsplit(",", 1)[0]
-                full = rel_path(root, path)
-                os.makedirs(os.path.dirname(full), exist_ok=True)
-                send_file = open(full, "wb")
-                flags = 0
-                decoder = None
-                log(f"{msg_id.decode()} {path}")
+                log(f"{msg_id.decode()} {spec}")
                 if msg_id == b"SND2":
+                    current_path = spec.rsplit(",", 1)[0]
                     setup = "SND2"
                 else:
-                    flags = 0
+                    path, _, mode_s = spec.rpartition(",")
+                    mode = int(mode_s or "0", 0)
+                    begin_send(path, mode, 0, False)
 
             elif msg_id == b"DATA":
-                if send_file is not None:
-                    if flags & SYNC_FLAG_LZ4:
-                        if decoder is None:
-                            if lz4_frame is None:
-                                raise RuntimeError("lz4 payload but python lz4 is missing")
-                            decoder = lz4_frame.LZ4FrameDecompressor()
-                        send_file.write(decoder.decompress(payload))
-                    else:
-                        send_file.write(payload)
-                    log(f"DATA {len(payload)} bytes (flags={flags})")
+                plain = payload
+                if flags & SYNC_FLAG_LZ4:
+                    if decoder is None:
+                        if lz4_frame is None:
+                            raise RuntimeError("lz4 payload but python lz4 is missing")
+                        decoder = lz4_frame.LZ4FrameDecompressor()
+                    plain = decoder.decompress(payload)
+                if link_buf is not None:
+                    link_buf.extend(plain)
+                elif send_file is not None:
+                    send_file.write(plain)
+                log(f"DATA {len(payload)} bytes (flags={flags}, dry_run={dry_run})")
 
             elif msg_id == b"DONE":
-                log("DONE")
+                log(f"DONE mtime={done_mtime}")
+                if link_buf is not None:
+                    if not dry_run:
+                        target = bytes(link_buf).split(b"\0", 1)[0]
+                        try:
+                            os.unlink(send_path)
+                        except FileNotFoundError:
+                            pass
+                        os.symlink(os.fsdecode(target), send_path)
                 if send_file is not None:
                     send_file.close()
                     send_file = None
-                    if decoder is not None:
-                        log(f"lz4 frame complete: {decoder.eof}")
-                        decoder = None
+                if decoder is not None:
+                    log(f"lz4 frame complete: {decoder.eof}")
+                    decoder = None
+                if not dry_run and send_path:
+                    try:
+                        os.utime(send_path, (done_mtime, done_mtime), follow_symlinks=False)
+                    except OSError:
+                        pass
+                send_file = None
+                link_buf = None
+                send_path = ""
                 send_sync_ok(conn, dev_id, host_id, maxdata)
 
             elif msg_id == b"RECV":
@@ -404,9 +448,21 @@ def serve_shell(conn, dev_id, host_id, service, maxdata, log):
     is_v2 = service.startswith("shell,v2")
     out, err, code = b"", b"", 0
 
-    if is_v2 and command.startswith("pm install-write"):
+    is_stream_install = (
+        " -S " in f" {command} "
+        and (
+            command.startswith("cmd package install")
+            or command.startswith("pm install ")
+            or command == "pm install"
+        )
+        and not command.startswith("pm install-write")
+    )
+    if is_v2 and (command.startswith("pm install-write") or is_stream_install):
         data = recv_shell_stdin(conn, dev_id, host_id, log)
-        log(f"pm install-write streamed {len(data)} bytes")
+        if command.startswith("pm install-write"):
+            log(f"pm install-write streamed {len(data)} bytes")
+        else:
+            log(f"streamed install {len(data)} bytes: {command}")
         out = f"Success: streamed {len(data)} bytes\n".encode()
     elif command.startswith("pm install-create"):
         out = b"Success: created install session [1]\n"
@@ -433,6 +489,52 @@ def serve_shell(conn, dev_id, host_id, service, maxdata, log):
         conn.send_wrte(dev_id, host_id, out + err, maxdata)
 
     # Closing the device side ends the stream; the host acknowledges with a CLSE.
+    conn.send_msg(A_CLSE, dev_id, host_id)
+
+
+def pb_varint(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def pb_int(field, n):
+    return pb_varint(field << 3) + pb_varint(n)
+
+
+def pb_bytes(field, data):
+    if isinstance(data, str):
+        data = data.encode()
+    return pb_varint((field << 3) | 2) + pb_varint(len(data)) + data
+
+
+def track_app_payload():
+    entry = (
+        pb_int(1, 1234)
+        + pb_int(2, 1)
+        + pb_int(3, 1)
+        + pb_bytes(4, "arm64")
+        + pb_int(5, 10123)
+        + pb_bytes(6, "com.example")
+        + pb_bytes(7, "com.example")
+        + pb_bytes(7, "com.example.extra")
+        + pb_int(8, 0)
+        + pb_int(9, 10123)
+    )
+    return pb_bytes(1, entry)
+
+
+def serve_track_app(conn, dev_id, host_id, maxdata, log):
+    payload = track_app_payload()
+    frame = f"{len(payload):04x}".encode() + payload
+    log(f"track-app frame {len(payload)} bytes")
+    conn.send_wrte(dev_id, host_id, frame, maxdata)
     conn.send_msg(A_CLSE, dev_id, host_id)
 
 
@@ -465,6 +567,9 @@ def handle(sock, addr, root, features, log):
                 elif service.startswith("shell"):
                     conn.send_msg(A_OKAY, dev_id, host_id)
                     serve_shell(conn, dev_id, host_id, service, maxdata, log)
+                elif service == "track-app":
+                    conn.send_msg(A_OKAY, dev_id, host_id)
+                    serve_track_app(conn, dev_id, host_id, maxdata, log)
                 else:
                     conn.send_msg(A_CLSE, 0, host_id)
             elif cmd == A_CLSE:

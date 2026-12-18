@@ -1,5 +1,7 @@
 //! Parser for `host:` service requests received from clients.
 
+use crate::server::tracker::TrackerFormat;
+
 /// Which transport a `wait-for-*` request should wait on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitForKind {
@@ -18,9 +20,13 @@ pub enum HostService {
     Devices,
     /// `host:devices-l` — long listing with a transport-kind column.
     DevicesLong,
-    TrackDevices,
+    TrackDevices(TrackerFormat),
     /// `host:features` — the comma-separated capability string.
     Features,
+    /// `host:host-features` — capabilities of the host tool itself.
+    HostFeatures,
+    /// `host:server-status` — `AdbServerStatus` protobuf.
+    ServerStatus,
     Connect(String),
     Disconnect(String),
     Kill,
@@ -72,8 +78,13 @@ pub fn parse_host(service: &str) -> Option<HostService> {
         "version" => HostService::Version,
         "devices" => HostService::Devices,
         "devices-l" => HostService::DevicesLong,
-        "track-devices" => HostService::TrackDevices,
+        "track-devices" => HostService::TrackDevices(TrackerFormat::Short),
+        "track-devices-l" => HostService::TrackDevices(TrackerFormat::Long),
+        "track-devices-proto-binary" => HostService::TrackDevices(TrackerFormat::ProtoBinary),
+        "track-devices-proto-text" => HostService::TrackDevices(TrackerFormat::ProtoText),
         "features" => HostService::Features,
+        "host-features" => HostService::HostFeatures,
+        "server-status" => HostService::ServerStatus,
         "kill" => HostService::Kill,
         "transport-usb" => HostService::TransportUsb,
         "transport-local" => HostService::TransportLocal,

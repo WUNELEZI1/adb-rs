@@ -50,6 +50,7 @@ pub fn run(
             crate::command::push::PushOpts {
                 sync: true,
                 compress: false,
+                dry_run: false,
             },
         )?;
     }

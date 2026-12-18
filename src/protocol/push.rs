@@ -97,21 +97,48 @@ pub const SYNC_DATA_V2_MAX: usize = 1024 * 1024;
 
 /// `sendrecv_v2` push: `SND2 <path>` + `SND2 <mode><flags>`, followed by DATA/DONE.
 ///
-/// `flags = 0` means no compression (AOSP's brotli/lz4/zstd need extra compressors
+/// `flags = 0` means no compression (AOSP's brotli/zstd need extra compressors
 /// that are not implemented here; with flags=0 the device treats data as raw bytes).
 pub fn push_file_v2<S: Read + Write + Unpin>(
     stream: &mut S,
     local: &Path,
     remote: &str,
+    on_progress: impl FnMut(u64),
+) -> Result<()> {
+    push_v2(stream, local, remote, false, false, on_progress)
+}
+
+/// `sendrecv_v2` push with explicit compression and dry-run flags.
+///
+/// `dry_run` sets [`SYNC_FLAG_DRY_RUN`]: adbd validates the transfer path and
+/// consumes DATA/DONE without creating or modifying any file (AOSP
+/// `handle_send_file` skips `adb_open`). The bytes still travel, matching the
+/// official client's `adb push -n`.
+pub fn push_file_v2_with<S: Read + Write + Unpin>(
+    stream: &mut S,
+    local: &Path,
+    remote: &str,
+    lz4: bool,
+    dry_run: bool,
+    on_progress: impl FnMut(u64),
+) -> Result<()> {
+    push_v2(stream, local, remote, lz4, dry_run, on_progress)
+}
+
+fn push_v2<S: Read + Write + Unpin>(
+    stream: &mut S,
+    local: &Path,
+    remote: &str,
+    lz4: bool,
+    dry_run: bool,
     mut on_progress: impl FnMut(u64),
 ) -> Result<()> {
     let meta = std::fs::metadata(local).context("stat local file")?;
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let mtime = mtime_of(&meta);
+    let mut flags = if lz4 { SYNC_FLAG_LZ4 } else { 0 };
+    if dry_run {
+        flags |= SYNC_FLAG_DRY_RUN;
+    }
 
     // The first is a standard sync message (id + length + path); the second is a bare
     // `sync_send_v2 {id, mode, flags}` -- **no length field** (verified on a real device;
@@ -120,13 +147,35 @@ pub fn push_file_v2<S: Read + Write + Unpin>(
     append_sync(&mut head, b"SND2", remote.as_bytes());
     head.extend_from_slice(b"SND2");
     head.extend_from_slice(&0o100644u32.to_le_bytes());
-    head.extend_from_slice(&0u32.to_le_bytes());
+    head.extend_from_slice(&flags.to_le_bytes());
     stream.write_all(&head)?;
+
+    let mut file = File::open(local)?;
+    if lz4 {
+        let mut enc = crate::protocol::lz4::FrameEncoder::new();
+        let mut wire = Vec::with_capacity(SYNC_DATA_V2_MAX + SYNC_DATA_MAX);
+        wire.extend_from_slice(enc.header());
+        let mut buf = vec![0u8; SYNC_DATA_V2_MAX];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            enc.push(&buf[..n], &mut wire);
+            on_progress(n as u64);
+            if wire.len() >= SYNC_DATA_V2_MAX {
+                flush_compressed(stream, &mut wire)?;
+            }
+        }
+        enc.finish(&mut wire);
+        flush_compressed(stream, &mut wire)?;
+        send_done(stream, mtime as u32)?;
+        return read_terminal_status(stream);
+    }
 
     // A single DATA message is still capped by SYNC_DATA_MAX (64 KiB), but several can be
     // packed into one write (one write becomes the largest possible WRTE); this is exactly
     // where official v2's 1 MiB frames come from.
-    let mut file = File::open(local)?;
     let mut buf = vec![0u8; SYNC_DATA_V2_MAX];
     loop {
         let n = file.read(&mut buf)?;
@@ -142,6 +191,14 @@ pub fn push_file_v2<S: Read + Write + Unpin>(
     }
     send_done(stream, mtime as u32)?;
     read_terminal_status(stream)
+}
+
+fn mtime_of(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Append one sync message (id + LE length + payload) to the buffer for batched writes.
@@ -164,6 +221,8 @@ pub fn push_dir<S: Read + Write + Unpin>(stream: &mut S, remote: &str) -> Result
 
 /// Flags understood by `sync_send_v2` / `sync_recv_v2` (AOSP `SyncFlag`).
 pub const SYNC_FLAG_LZ4: u32 = 2;
+/// `sendrecv_v2_dry_run_send`: validate the transfer without storing it.
+pub const SYNC_FLAG_DRY_RUN: u32 = 0x8000_0000;
 
 /// `sendrecv_v2` push with LZ4 compression (`-z lz4`).
 ///
@@ -175,44 +234,78 @@ pub fn push_file_v2_lz4<S: Read + Write + Unpin>(
     stream: &mut S,
     local: &Path,
     remote: &str,
+    on_progress: impl FnMut(u64),
+) -> Result<()> {
+    push_v2(stream, local, remote, true, false, on_progress)
+}
+
+/// Push a symbolic link: AOSP sends the link target (NUL-terminated) as the
+/// DATA payload under the link's `lstat` mode (`S_IFLNK | perms`). adbd's
+/// `handle_send_link` creates the symlink and applies the DONE timestamp with
+/// `lutimes` (`fixed_push_symlink_timestamp`).
+pub fn push_symlink<S: Read + Write + Unpin>(
+    stream: &mut S,
+    local: &Path,
+    remote: &str,
+    dry_run: bool,
     mut on_progress: impl FnMut(u64),
 ) -> Result<()> {
-    let meta = std::fs::metadata(local).context("stat local file")?;
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let meta = std::fs::symlink_metadata(local).context("lstat local symlink")?;
+    let mtime = mtime_of(&meta);
+    let mode = symlink_mode(&meta);
+    let mut payload = link_target_bytes(local)?;
+    payload.push(0);
 
-    let mut head = Vec::new();
-    append_sync(&mut head, b"SND2", remote.as_bytes());
-    head.extend_from_slice(b"SND2");
-    head.extend_from_slice(&0o100644u32.to_le_bytes());
-    head.extend_from_slice(&SYNC_FLAG_LZ4.to_le_bytes());
-    stream.write_all(&head)?;
-
-    let mut enc = crate::protocol::lz4::FrameEncoder::new();
-    let mut wire = Vec::with_capacity(SYNC_DATA_V2_MAX + SYNC_DATA_MAX);
-    wire.extend_from_slice(enc.header());
-
-    let mut file = File::open(local)?;
-    let mut buf = vec![0u8; SYNC_DATA_V2_MAX];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        enc.push(&buf[..n], &mut wire);
-        on_progress(n as u64);
-        if wire.len() >= SYNC_DATA_V2_MAX {
-            flush_compressed(stream, &mut wire)?;
-        }
+    if dry_run {
+        let mut head = Vec::new();
+        append_sync(&mut head, b"SND2", remote.as_bytes());
+        head.extend_from_slice(b"SND2");
+        head.extend_from_slice(&mode.to_le_bytes());
+        head.extend_from_slice(&SYNC_FLAG_DRY_RUN.to_le_bytes());
+        stream.write_all(&head)?;
+    } else {
+        let arg = send_arg(remote, mode);
+        let mut buf = Vec::with_capacity(16 + arg.len() + payload.len());
+        append_sync(&mut buf, b"SEND", arg.as_bytes());
+        append_sync(&mut buf, b"DATA", &payload);
+        buf.extend_from_slice(b"DONE");
+        buf.extend_from_slice(&(mtime as u32).to_le_bytes());
+        stream.write_all(&buf)?;
+        on_progress(payload.len() as u64);
+        return read_terminal_status(stream);
     }
-    enc.finish(&mut wire);
-    flush_compressed(stream, &mut wire)?;
+    let mut batch = Vec::with_capacity(payload.len() + 8);
+    append_sync(&mut batch, b"DATA", &payload);
+    stream.write_all(&batch)?;
+    on_progress(payload.len() as u64);
     send_done(stream, mtime as u32)?;
     read_terminal_status(stream)
+}
+
+#[cfg(unix)]
+fn symlink_mode(meta: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    meta.mode()
+}
+
+#[cfg(not(unix))]
+fn symlink_mode(_meta: &std::fs::Metadata) -> u32 {
+    // Windows has no POSIX mode bits; use the canonical S_IFLNK|0777 value.
+    0o120777
+}
+
+#[cfg(unix)]
+fn link_target_bytes(path: &Path) -> Result<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(std::fs::read_link(path)?.as_os_str().as_bytes().to_vec())
+}
+
+#[cfg(not(unix))]
+fn link_target_bytes(path: &Path) -> Result<Vec<u8>> {
+    Ok(std::fs::read_link(path)?
+        .to_string_lossy()
+        .into_owned()
+        .into_bytes())
 }
 
 /// Emit buffered frame bytes as a batch of `DATA` messages and clear the buffer.
@@ -379,5 +472,85 @@ mod tests {
 
         push_file_v2_lz4(&mut client, &local, "/data/local/tmp/blob.bin", |_| {}).unwrap();
         dev_task.join().unwrap();
+    }
+
+    #[test]
+    fn dry_run_sets_snd2_flag_and_keeps_data_flow() {
+        let dir = std::env::temp_dir().join("adb-rs-dry-run");
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = dir.join("dry.txt");
+        std::fs::write(&local, b"not stored").unwrap();
+        let (mut client, mut dev) = crate::runtime::duplex(4096);
+        let dev_task = std::thread::spawn(move || {
+            let mut h = [0u8; 8];
+            dev.read_exact(&mut h).unwrap();
+            assert_eq!(&h[0..4], b"SND2");
+            let len = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut path = vec![0u8; len];
+            dev.read_exact(&mut path).unwrap();
+            assert_eq!(&path, b"/data/local/tmp/dry.txt");
+            let mut setup = [0u8; 12];
+            dev.read_exact(&mut setup).unwrap();
+            assert_eq!(&setup[0..4], b"SND2");
+            assert_eq!(
+                u32::from_le_bytes(setup[8..12].try_into().unwrap()),
+                SYNC_FLAG_DRY_RUN
+            );
+            dev.read_exact(&mut h).unwrap();
+            assert_eq!(&h[0..4], b"DATA");
+            let n = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut body = vec![0u8; n];
+            dev.read_exact(&mut body).unwrap();
+            assert_eq!(&body, b"not stored");
+            dev.read_exact(&mut h).unwrap();
+            assert_eq!(&h[0..4], b"DONE");
+            dev.write_all(b"OKAY\0\0\0\0").unwrap();
+        });
+        push_file_v2_with(
+            &mut client,
+            &local,
+            "/data/local/tmp/dry.txt",
+            false,
+            true,
+            |_| {},
+        )
+        .unwrap();
+        dev_task.join().unwrap();
+        let _ = std::fs::remove_file(&local);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn push_symlink_uses_link_mode_and_target_payload() {
+        let dir = std::env::temp_dir().join("adb-rs-push-link");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = dir.join("link");
+        std::os::unix::fs::symlink("target-name", &local).unwrap();
+        let (mut client, mut dev) = crate::runtime::duplex(4096);
+        let dev_task = std::thread::spawn(move || {
+            let mut h = [0u8; 8];
+            dev.read_exact(&mut h).unwrap();
+            assert_eq!(&h[0..4], b"SEND");
+            let len = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut arg = vec![0u8; len];
+            dev.read_exact(&mut arg).unwrap();
+            let arg = String::from_utf8(arg).unwrap();
+            let (path, mode) = arg.rsplit_once(',').unwrap();
+            assert_eq!(path, "/data/local/tmp/link");
+            assert_eq!(mode.parse::<u32>().unwrap() & 0o170000, 0o120000);
+            dev.read_exact(&mut h).unwrap();
+            assert_eq!(&h[0..4], b"DATA");
+            let n = u32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut body = vec![0u8; n];
+            dev.read_exact(&mut body).unwrap();
+            assert_eq!(&body, b"target-name\0");
+            dev.read_exact(&mut h).unwrap();
+            assert_eq!(&h[0..4], b"DONE");
+            dev.write_all(b"OKAY\0\0\0\0").unwrap();
+        });
+        push_symlink(&mut client, &local, "/data/local/tmp/link", false, |_| {}).unwrap();
+        dev_task.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

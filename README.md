@@ -36,12 +36,12 @@ verified frame by frame rather than "close enough":
 | --- | --- |
 | Transport | USB via WinUSB/`androidusb.sys` (self-declared FFI) and ADB over TCP |
 | Protocol | CNXN/AUTH/OPEN/WRTE/OKAY/CLSE/FAIL, host services, forward and reverse |
-| File transfer | SYNC v1 and v2 (`sendrecv_v2`, `stat_v2`, LZ4 via `-z lz4`), recursive push/pull, `--sync`, `-a` |
+| File transfer | SYNC v1 and v2 (`sendrecv_v2`, `stat_v2`, LZ4 via `-z lz4`), recursive push/pull, symlinks, `--sync`, dry-run (`-n`), `-a` |
 | Shell | `shell_v2` with stdout/stderr separation and exit codes, PTY, stdin forwarding |
 | Pairing | Android 11+ `pair` over TLS 1.3 + SPAKE2 + AES-128-GCM |
 | Discovery | `mdns check` / `mdns services` (mDNS PTR/SRV/A) |
 | i18n | English by default; `--language` / `ADB_LANG` for zh-CN, fr, ru, es, ar |
-| Extras | `backup`/`restore`, `install-multiple`, `bugreport`, `sideload`, `keygen`, `emu` |
+| Extras | `backup`/`restore`, `install-multiple`, streamed APEX install, `bugreport`, `sideload`, `keygen`, `emu`, `server-status`, `track-devices`/`track-app` protobuf |
 
 ## Quick start
 
@@ -66,9 +66,9 @@ devices [-l]                 list devices (-l: product/model/device/transport_id
 connect <host:port>          connect to a TCP device
 disconnect [host:port]       drop one or all TCP devices
 shell [cmd...]               interactive shell or one command (shell v2)
-push <local> <remote>        push files or directories
+push [-n] [--sync] [-z lz4] <local> <remote>   push files, directories or symlinks
 pull <remote> <local>        pull files or directories
-install [-rdsg] [--instant] <apk>
+install [-rdsg] [--instant] <apk|apex>
 install-multiple <apk>...    split-APK install
 uninstall [-k] <pkg>
 bugreport [path]             capture and pull a bug report

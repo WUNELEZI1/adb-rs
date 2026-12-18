@@ -9,7 +9,7 @@ use crate::client::AdbClient;
 use crate::command::resolve_serial;
 use crate::error::{Context, Result};
 use crate::progress::{Elapsed, Transfer};
-use crate::protocol::push::{push_file, push_file_v2, push_file_v2_lz4};
+use crate::protocol::push::{push_file, push_file_v2_lz4, push_file_v2_with, push_symlink};
 use crate::protocol::sync::{SyncCaps, sync_quit};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -18,6 +18,8 @@ pub struct PushOpts {
     pub sync: bool,
     /// Negotiate LZ4 compression on `sendrecv_v2` when the device advertises it.
     pub compress: bool,
+    /// `-n` / `--dry-run`: transfer the data but do not write it on the device.
+    pub dry_run: bool,
 }
 
 pub fn run(
@@ -52,7 +54,8 @@ pub fn run(
 
     for local in locals {
         let path = Path::new(local);
-        let meta = std::fs::metadata(path).with_context(|| format!("stat local path {local}"))?;
+        let meta =
+            std::fs::symlink_metadata(path).with_context(|| format!("stat local path {local}"))?;
         let name = path
             .file_name()
             .map(|f| f.to_string_lossy().to_string())
@@ -106,7 +109,10 @@ fn push_one<S: std::io::Read + std::io::Write + Unpin>(
     caps: SyncCaps,
     transfer: &mut Transfer,
 ) -> Result<()> {
-    let local_meta = std::fs::metadata(local)?;
+    let local_meta = std::fs::symlink_metadata(local)?;
+    if opts.dry_run && !caps.sendrecv_v2_dry_run_send {
+        crate::bail!("dry-run not supported by the device");
+    }
     if opts.sync {
         let local_mtime = mtime_of(&local_meta);
         if let Ok(stat) = caps.stat(stream, remote)
@@ -118,14 +124,22 @@ fn push_one<S: std::io::Read + std::io::Write + Unpin>(
             return Ok(());
         }
     }
-    // Large files use sendrecv_v2 (1 MiB chunks); small files stay on v1, matching official behaviour
-    // and avoiding an extra setup round-trip per small file.
     let on_progress = |n: u64| transfer.advance(n);
-    if caps.sendrecv_v2 && local_meta.len() > 64 * 1024 {
+    if local_meta.file_type().is_symlink() {
+        return push_symlink(stream, local, remote, opts.dry_run, on_progress);
+    }
+    let small = local_meta.len() <= 64 * 1024;
+    // AOSP `SendSmallFile` delegates to send_v2 when dry_run is requested: the
+    // dry-run bit only exists in the SND2 setup message.
+    if opts.dry_run {
+        let lz4 = opts.compress && caps.sendrecv_v2_lz4 && !small;
+        return push_file_v2_with(stream, local, remote, lz4, true, on_progress);
+    }
+    if caps.sendrecv_v2 && !small {
         if opts.compress && caps.sendrecv_v2_lz4 {
             push_file_v2_lz4(stream, local, remote, on_progress)
         } else {
-            push_file_v2(stream, local, remote, on_progress)
+            push_file_v2_with(stream, local, remote, false, false, on_progress)
         }
     } else {
         push_file(stream, local, remote, on_progress)
@@ -158,7 +172,7 @@ fn push_recursive<S: std::io::Read + std::io::Write + Unpin>(
         let child_local = local.join(&name);
         let child_name = name.to_string_lossy();
         let child_remote = format!("{}/{}", remote.trim_end_matches('/'), child_name);
-        let meta = std::fs::metadata(&child_local)?;
+        let meta = std::fs::symlink_metadata(&child_local)?;
         if meta.is_dir() {
             push_recursive(stream, &child_local, &child_remote, opts, caps, transfer)?;
         } else {
