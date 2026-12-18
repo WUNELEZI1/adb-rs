@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
 - USB real-device verification checklist (`docs/usb-real-device-checklist.md`).
 
 ### Changed
+- CI: added a native Windows unit-test job and a real Android emulator end-to-end job
+  (API 21 + API 36, `scripts/emulator-e2e.sh`, KVM-enabled runner); `release.yml` remains
+  packaging-only.
 - Layout cleanup with no behaviour change: `command/extra.rs` is split into per-subcommand
   modules (`host`, `remount`, `uninstall`, `bugreport`, `sideload`, `sync`, `keygen`, `backup`);
   CLI parsing moved to `src/cli.rs`; `SyncCaps` moved to `protocol/sync.rs`; `src/rt.rs` renamed

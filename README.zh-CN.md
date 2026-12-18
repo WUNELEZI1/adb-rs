@@ -171,6 +171,12 @@ ANDROID_ADB_SERVER_PORT=15037 adb-rs connect 127.0.0.1:<打印出的端口>
 差分脚本位于 `scripts/`（`compare-matrix.py`、`cross_version.py`、`extreme2.py`、
 `pair_e2e.sh`），对同一设备分别运行官方 adb 与 adb-rs 并对比输出。
 
+CI（`.github/workflows/ci.yml`）包含：Linux 格式/静态检查/单测/假设备 e2e（`check`）、
+Windows 原生单测（`windows-test`）、Windows x64/x86 构建，以及真实 Android 模拟器的端到端
+任务（`emulator-e2e`，API 21 与 API 36）：`scripts/emulator-e2e.sh` 通过
+`connect 127.0.0.1:<port>` 驱动模拟器 adbd，验证 push/pull（v1/v2/LZ4）、ls 与 shell。
+tag 触发的发布仍由 `release.yml` 负责，只做构建与发布。
+
 ## 已知限制
 
 - 压缩**仅支持 LZ4**（`push`/`pull -z lz4`）。Brotli 与 Zstandard 会显式报错，而不是静默退回

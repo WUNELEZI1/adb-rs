@@ -1,25 +1,26 @@
-# 项目级 cargo 配置。
+# Project-level cargo configuration.
 #
-# 工具链固化在 /workspace 内：
+# Toolchain is pinned under /workspace:
 #   export RUSTUP_HOME=/workspace/.rustup
-#   export CARGO_HOME=/workspace/.cargo     # 已配 rsproxy 国内源
+#   export CARGO_HOME=/workspace/.cargo     # configured with the rsproxy mirror
 #
-# 依赖已 vendor 到 ./vendor（见 [source] 段），可完全离线构建。
+# Dependencies are vendored into ./vendor (see [source] below), so offline
+# builds work out of the box.
 #
-# 这里刻意不设 [build] target：`cargo build` 默认按宿主平台构建，
-# 否则没有 Windows target 的机器会直接报 "can't find crate for `core`"。
-# 发布 Windows 产物时显式指定：
+# Intentionally no [build] target here: `cargo build` uses the host platform.
+# A pinned target would fail on machines without it ("can't find crate for
+# `core`"). Release builds pass the target explicitly:
 #   cargo build --release --target x86_64-pc-windows-msvc
 #   cargo build --release --target i686-pc-windows-msvc
 
-# 在 Linux 开发机上用 wine 跑 Windows 测试
+# Run Windows test binaries under wine on Linux development machines.
 [target.x86_64-pc-windows-gnu]
 runner = "./scripts/run-wine.sh"
 
 [target.i686-pc-windows-gnu]
 runner = "./scripts/run-wine32.sh"
 
-# 依赖已 vendor 到 ./vendor，完全离线可构建。
+# Dependencies are vendored into ./vendor for fully offline builds.
 [source.crates-io]
 replace-with = "vendored-sources"
 

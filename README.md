@@ -180,6 +180,12 @@ ANDROID_ADB_SERVER_PORT=15037 adb-rs connect 127.0.0.1:<printed port>
 Differential scripts live in `scripts/` (`compare-matrix.py`, `cross_version.py`, `extreme2.py`,
 `pair_e2e.sh`); they run the official adb and adb-rs against the same device and diff the output.
 
+CI (`.github/workflows/ci.yml`) runs Linux lint/unit/e2e (`check`), native Windows unit tests
+(`windows-test`), Windows x64/x86 builds, and a real Android emulator end-to-end job
+(`emulator-e2e`) on API 21 and API 36: `scripts/emulator-e2e.sh` drives the emulator's adbd
+through `connect 127.0.0.1:<port>` with push/pull (v1/v2/LZ4), ls and shell assertions. Tagged
+releases are handled by `release.yml` and remain build-and-publish only.
+
 ## Known limitations
 
 - Compression is **LZ4 only** (`push`/`pull -z lz4`). Brotli and Zstandard are rejected with an

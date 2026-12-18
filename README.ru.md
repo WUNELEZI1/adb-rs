@@ -181,6 +181,12 @@ ANDROID_ADB_SERVER_PORT=15037 adb-rs connect 127.0.0.1:<напечатанный
 `extreme2.py`, `pair_e2e.sh`): они запускают официальный adb и adb-rs на одном устройстве
 и сравнивают вывод.
 
+CI (`.github/workflows/ci.yml`) выполняет: Linux fmt/clippy/тесты/фейковый adbd (`check`),
+нативные тесты Windows (`windows-test`), сборки Windows x64/x86 и e2e-задачу на реальном
+эмуляторе Android (`emulator-e2e`) для API 21 и 36: `scripts/emulator-e2e.sh` работает с adbd
+эмулятора через `connect 127.0.0.1:<port>`, проверяя push/pull (v1/v2/LZ4), ls и shell.
+Релизы по тегам по-прежнему делает только `release.yml` (сборка и публикация).
+
 ## Известные ограничения
 
 - Поддерживается только **LZ4** (`push`/`pull -z lz4`). Brotli и Zstandard возвращают явную
