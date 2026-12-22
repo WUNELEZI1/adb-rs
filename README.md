@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64-blue.svg)](#requirements)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#dependencies)
-[![Tests](https://img.shields.io/badge/tests-88%20passing-success.svg)](#testing)
+[![Tests](https://img.shields.io/badge/tests-137%20passing-success.svg)](#testing)
 
 **Languages:** English · [简体中文](README.zh-CN.md) · [Русский](README.ru.md)
 
@@ -163,7 +163,7 @@ too.
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 123 tests (112 unit + 11 e2e)
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 137 tests (119 unit + 11 e2e + 7 features)
 ```
 
 `tests/e2e.rs` drives the compiled binary against `scripts/fake-adbd.py`, a small Python stub
@@ -179,6 +179,9 @@ ANDROID_ADB_SERVER_PORT=15037 adb-rs connect 127.0.0.1:<printed port>
 
 Differential scripts live in `scripts/` (`compare-matrix.py`, `cross_version.py`, `extreme2.py`,
 `pair_e2e.sh`); they run the official adb and adb-rs against the same device and diff the output.
+`scripts/vusb/run_matrix.py` adds a Wine virtual-USB matrix (normal, off-brand/non-standard
+endpoints, CDC-ACM serial rejection, TCP control) against both adb-rs and official adb — see
+`docs/vusb-simulation-2026-12-22.md`.
 
 CI (`.github/workflows/ci.yml`) runs Linux lint/unit/e2e (`check`), native Windows unit tests
 (`windows-test`), Windows x64/x86 builds, and a real Android emulator end-to-end job
@@ -195,7 +198,7 @@ releases are handled by `release.yml` and remain build-and-publish only.
 - `adb ls -l`'s `total` line is byte-derived; `st_blocks` is not available over SYNC v1.
 - `backup`/`restore` exist for command parity, but Android 12+ deprecated them and requires GUI
   confirmation (10 s timeout).
-- USB data transfer needs a real Windows host; Wine covers enumeration and the full TCP path.
+- USB data transfer is exercised under Wine with a WinUSB/SetupAPI shim + virtual device (`scripts/vusb/`), matching official adb packet-for-packet on the tested scenarios; a physical Windows host is still recommended before release because `WinUSB.sys`, real PnP events and firmware quirks are not simulated.
 - adb-rs and official adb both bind `127.0.0.1:5037`; run them one at a time.
 
 ## License

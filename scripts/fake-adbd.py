@@ -79,6 +79,7 @@ class Conn:
     def __init__(self, sock, log):
         self.sock = sock
         self.log = log
+        self.skip_checksum = False
 
     def recv_exact(self, n):
         buf = b""
@@ -94,7 +95,10 @@ class Conn:
         data = self.recv_exact(length) if length else b""
         if magic != (cmd ^ 0xFFFFFFFF):
             raise ValueError("bad magic")
-        if csum != checksum(data):
+        # A_VERSION_SKIP_CHECKSUM (0x01000001+) allows checksum=0 after the
+        # CNXN handshake; official adb sends 0 for every packet on such links.
+        cnxn_skip = cmd == A_CNXN and a0 >= 0x01000001 and csum == 0
+        if not self.skip_checksum and not cnxn_skip and csum != checksum(data):
             raise ValueError("bad checksum")
         self.log(f"<- cmd={cmd:08x} a0={a0} a1={a1} len={length}")
         return cmd, a0, a1, data
@@ -255,10 +259,11 @@ def serve_sync(conn, dev_id, host_id, root, maxdata, log):
                 log(f"STAT {path}")
                 if os.path.exists(full):
                     st = os.stat(full)
-                    body = struct.pack("<4I", st.st_mode, st.st_size, int(st.st_mtime), 0)
-                    conn.send_wrte(dev_id, host_id, b"STAT" + body, maxdata)
+                    body = struct.pack("<III", st.st_mode, st.st_size & 0xFFFFFFFF, int(st.st_mtime))
                 else:
-                    send_sync_fail(conn, dev_id, host_id, "no such file", maxdata)
+                    # AOSP do_lstat_v1 returns a zeroed struct on error (16 bytes total).
+                    body = struct.pack("<III", 0, 0, 0)
+                conn.send_wrte(dev_id, host_id, b"STAT" + body, maxdata)
 
             elif msg_id == b"STA2":
                 path = payload.decode(errors="replace").rstrip("\0")
@@ -270,7 +275,9 @@ def serve_sync(conn, dev_id, host_id, root, maxdata, log):
                         dev_id, host_id, b"STA2" + stat_v2_payload(st), maxdata
                     )
                 else:
-                    send_sync_fail(conn, dev_id, host_id, "no such file", maxdata)
+                    # AOSP sync_stat_v2: fixed 72-byte struct with error=errno.
+                    failed = struct.pack("<I", 2) + b"\0" * 64
+                    conn.send_wrte(dev_id, host_id, b"STA2" + failed, maxdata)
 
             elif msg_id in (b"SEND", b"SND2"):
                 spec = payload.decode(errors="replace")
@@ -546,12 +553,13 @@ def handle(sock, addr, root, features, log):
             log(f"expected CNXN, got {cmd:08x}")
             return
         maxdata = a1 or 256 * 1024
+        conn.skip_checksum = a0 >= 0x01000001
         log(f"CNXN from {addr} maxdata={maxdata}: {data[:96]!r}")
         banner = (
             b"device::ro.product.name=fake;ro.product.model=stub;"
             b"ro.product.device=stub;features=" + ",".join(features).encode()
         )
-        conn.send_msg(A_CNXN, A_VERSION, 4096, banner)
+        conn.send_msg(A_CNXN, A_VERSION, 1024 * 1024, banner)
 
         dev_id = 0
         while True:

@@ -165,7 +165,10 @@ pub fn sync_stat_v2<S: Read + Write + Unpin>(stream: &mut S, path: &str) -> Resu
     let u64le = |o: usize| u64::from_le_bytes(body[o..o + 8].try_into().unwrap());
     let err = u32le(0);
     if err != 0 {
-        crate::bail!("sync STA2 failed: {path}: errno {err}");
+        crate::bail!(
+            "sync STA2 failed: {path}: {} (errno {err})",
+            errno_text(err)
+        );
     }
     Ok(FileStat {
         mode: u32le(20),
@@ -254,17 +257,38 @@ pub fn sync_quit<S: Write + Unpin>(stream: &mut S) -> Result<()> {
     sync_write(stream, b"QUIT", &[])
 }
 
+/// Human-readable text for the Linux errno values adbd puts in `STA2.error`.
+pub(crate) fn errno_text(err: u32) -> &'static str {
+    match err {
+        1 => "operation not permitted",
+        2 => "no such file or directory",
+        5 => "I/O error",
+        13 => "permission denied",
+        17 => "file exists",
+        20 => "not a directory",
+        21 => "is a directory",
+        28 => "no space left on device",
+        30 => "read-only file system",
+        _ => "request failed",
+    }
+}
+
 /// Parse the 12-byte `STAT` payload: mode (LE), size (LE), mtime (LE).
 pub(crate) fn parse_stat(body: &[u8]) -> Result<FileStat> {
     if body.len() < 12 {
         bail!("sync STAT payload too short ({} bytes)", body.len());
     }
     let u32le = |o: usize| u32::from_le_bytes(body[o..o + 4].try_into().unwrap());
-    Ok(FileStat {
+    let stat = FileStat {
         mode: u32le(0),
         size: u32le(4) as u64,
         mtime: u32le(8) as u64,
-    })
+    };
+    if stat.mode == 0 && stat.size == 0 && stat.mtime == 0 {
+        // AOSP do_lstat_v1 zeroes the struct on error; all-zero is not a real file.
+        bail!("sync STAT failed: no such file or directory");
+    }
+    Ok(stat)
 }
 
 /// Parse a `DENT` payload: mode, size, mtime, namelen (all LE u32) followed by

@@ -155,7 +155,7 @@ hex、FFI、通道、协议、LZ4）也都在本仓库内实现。
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 123 个用例（112 单测 + 11 端到端）
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 137 个用例（119 单测 + 11 端到端 + 7 新特性）
 ```
 
 `tests/e2e.rs` 用编译出的真实二进制驱动 `scripts/fake-adbd.py`——一个实现 CNXN、`sync:`（v1/v2、LZ4、ls_v2）
@@ -170,6 +170,8 @@ ANDROID_ADB_SERVER_PORT=15037 adb-rs connect 127.0.0.1:<打印出的端口>
 
 差分脚本位于 `scripts/`（`compare-matrix.py`、`cross_version.py`、`extreme2.py`、
 `pair_e2e.sh`），对同一设备分别运行官方 adb 与 adb-rs 并对比输出。
+`scripts/vusb/run_matrix.py` 提供 Wine 虚拟 USB 矩阵（常规设备、杂牌/非常规端点、CDC-ACM 串口拒绝、
+TCP 对照），同时跑 adb-rs 与官方 adb——见 `docs/vusb-simulation-2026-12-22.md`。
 
 CI（`.github/workflows/ci.yml`）包含：Linux 格式/静态检查/单测/假设备 e2e（`check`）、
 Windows 原生单测（`windows-test`）、Windows x64/x86 构建，以及真实 Android 模拟器的端到端
@@ -184,7 +186,7 @@ tag 触发的发布仍由 `release.yml` 负责，只做构建与发布。
   解压 675 MB/s，瓶颈仍在 USB 链路。
 - `adb ls -l` 的 `total` 行按字节折算；SYNC v1 不提供 `st_blocks`。
 - `backup`/`restore` 为命令对齐而保留，但 Android 12+ 已废弃且需要设备 GUI 确认（10 秒超时）。
-- USB 实际数据传输需要 Windows 真机；Wine 只能覆盖枚举与完整 TCP 路径。
+- USB 传输已在 Wine 下通过 WinUSB/SetupAPI 垫片 + 虚拟设备验证（`scripts/vusb/`），在已测场景中与官方 adb 逐包对齐；发布前仍建议在实体 Windows 主机上用真机复核，因为 `WinUSB.sys`、真实 PnP 事件与固件差异未被模拟。
 - adb-rs 与官方 adb 都占用 `127.0.0.1:5037`，请交替运行。
 
 ## 许可证

@@ -14,6 +14,16 @@ All notable changes to this project are documented here. The format follows
   (`host:host-features`).
 - Hand-written protobuf wire codec (`protocol/proto/`) with no new crate dependency.
 - `tests/features_e2e.rs`: end-to-end coverage for the new features against `scripts/fake-adbd.py`.
+- `scripts/vusb/`: Wine virtual-USB harness (WinUSB/SetupAPI/cfgmgr32 shims + virtual device
+  simulator) and `run_matrix.py` matrix run against both adb-rs and official adb — normal,
+  off-brand with non-standard endpoints, CDC-ACM serial rejection and TCP control.
+  Report: `docs/vusb-simulation-2026-12-22.md`.
+
+### Fixed
+- `fake-adbd.py` parity fixes found by the official-adb control: honour
+  `A_VERSION_SKIP_CHECKSUM` (checksum 0), return AOSP-shaped fixed `STAT`/`STA2` structs on
+  missing files, and advertise `MAX_PAYLOAD` (1 MiB) instead of 4096 in CNXN.
+- `sync_stat_v2` now prints readable errno text, and an all-zero v1 STAT is treated as missing.
 
 ## [0.1.1] - 2026-12-12
 
