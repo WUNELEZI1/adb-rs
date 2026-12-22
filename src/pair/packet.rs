@@ -54,7 +54,9 @@ pub fn decode_header(h: &[u8; 6]) -> Result<(u8, usize)> {
 
 /// Build the 8192-byte PeerInfo: type byte + data (zero padded).
 pub fn build_peer_info(typ: u8, data: &[u8]) -> Result<[u8; PEER_INFO_SIZE]> {
-    if data.len() > PEER_INFO_SIZE - 1 {
+    // Keep a NUL terminator inside `data[8191]`, matching AOSP's
+    // `CHECK_LE(public_key.size(), sizeof(system_info.data) - 1)`.
+    if data.len() > PEER_INFO_SIZE - 2 {
         crate::bail!("PeerInfo data too long: {} bytes", data.len());
     }
     let mut out = [0u8; PEER_INFO_SIZE];
@@ -186,5 +188,22 @@ mod tests {
         let mut b = PairingCipher::new(&[2u8; 64]).unwrap();
         let ct = a.encrypt(b"hello").unwrap();
         assert!(b.decrypt(&ct).is_err());
+    }
+
+    #[test]
+    fn peer_info_leaves_a_nul_byte_like_aosp() {
+        assert!(build_peer_info(PEER_RSA_PUB_KEY, &[1u8; PEER_INFO_SIZE - 2]).is_ok());
+        assert!(build_peer_info(PEER_RSA_PUB_KEY, &[1u8; PEER_INFO_SIZE - 1]).is_err());
+    }
+
+    #[test]
+    fn header_accepts_aosp_max_payload_and_rejects_more() {
+        let ok = encode_header(TYPE_PEER_INFO, PEER_INFO_SIZE * 2);
+        assert_eq!(
+            decode_header(&ok).unwrap(),
+            (TYPE_PEER_INFO, PEER_INFO_SIZE * 2)
+        );
+        let too_big = encode_header(TYPE_PEER_INFO, PEER_INFO_SIZE * 2 + 1);
+        assert!(decode_header(&too_big).is_err());
     }
 }

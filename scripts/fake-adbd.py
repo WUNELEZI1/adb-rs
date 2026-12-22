@@ -42,6 +42,9 @@ A_OKAY = 0x59414B4F
 A_CLSE = 0x45534C43
 A_WRTE = 0x45545257
 A_VERSION = 0x01000001
+ADB_AUTH_TOKEN = 1
+ADB_AUTH_SIGNATURE = 2
+ADB_AUTH_RSAPUBLICKEY = 3
 
 SYNC_DATA_MAX = 64 * 1024
 SYNC_FLAG_LZ4 = 0x2
@@ -545,7 +548,91 @@ def serve_track_app(conn, dev_id, host_id, maxdata, log):
     conn.send_msg(A_CLSE, dev_id, host_id)
 
 
-def handle(sock, addr, root, features, log):
+def _load_verify_key(path):
+    from cryptography.hazmat.primitives import serialization
+    with open(path, "rb") as fh:
+        data = fh.read()
+    try:
+        return serialization.load_pem_private_key(data, password=None).public_key()
+    except Exception:
+        return serialization.load_pem_public_key(data)
+
+
+def _verify_adb_boring_ssl_signature(key, token, sig):
+    """Verify exactly as BoringSSL RSA_verify(NID_sha1, token, 20, sig).
+
+    BoringSSL treats the 20-byte AUTH token as an already-computed digest:
+    PKCS#1 v1.5 block = 00 01 FF..FF 00 || SHA1 DigestInfo || token.
+    """
+    import hmac
+    pub = key.public_key() if hasattr(key, "public_key") else key
+    nums = pub.public_numbers()
+    size = (nums.n.bit_length() + 7) // 8
+    if len(sig) != size or len(token) != 20:
+        return False
+    m = pow(int.from_bytes(sig, "big"), nums.e, nums.n).to_bytes(size, "big")
+    digest_info = bytes.fromhex("3021300906052b0e03021a05000414") + token
+    pad_len = size - 3 - len(digest_info)
+    if pad_len < 8:
+        return False
+    expected = b"\x00\x01" + b"\xff" * pad_len + b"\x00" + digest_info
+    return hmac.compare_digest(m, expected)
+
+
+def perform_auth(conn, mode, key_path, log):
+    """Simulate adbd's AUTH handshake.
+
+    mode=known   : accept only a signature from the configured RSA key.
+    mode=approve : reject the first signature, accept a valid RSAPUBLICKEY
+                   (equivalent to the user tapping "Allow USB debugging").
+    """
+    verify_key = _load_verify_key(key_path) if mode == "known" else None
+    token = os.urandom(20)
+    conn.send_msg(A_AUTH, ADB_AUTH_TOKEN, 0, token)
+    log(f"AUTH sent token ({mode})")
+    for _ in range(4):
+        cmd, a0, a1, data = conn.read_msg()
+        if cmd != A_AUTH:
+            log(f"AUTH expected A_AUTH, got cmd={cmd:08x}")
+            return False
+        if a0 == ADB_AUTH_SIGNATURE:
+            key = verify_key
+            ok = False
+            if key is not None:
+                ok = _verify_adb_boring_ssl_signature(key, token, data)
+            if ok:
+                log("AUTH signature verified")
+                return True
+            log(f"AUTH signature rejected (len={len(data)}) — sending new token")
+            token = os.urandom(20)
+            conn.send_msg(A_AUTH, ADB_AUTH_TOKEN, 0, token)
+            continue
+        if a0 == ADB_AUTH_RSAPUBLICKEY:
+            text = data.split(b"\0", 1)[0].decode(errors="replace")
+            log(f"AUTH public key received: {text[:48]}...")
+            if mode != "approve":
+                log("AUTH public key rejected (known-only mode)")
+                return False
+            # Validate the mincrypt base64 blob (524 bytes) before accepting.
+            import base64
+            import binascii
+            try:
+                raw = base64.b64decode(text.split()[0], validate=True)
+            except (IndexError, binascii.Error):
+                log("AUTH malformed public key")
+                return False
+            if len(raw) != 524:
+                log(f"AUTH public key bad length {len(raw)}")
+                return False
+            log("AUTH public key accepted (user approval simulated)")
+            return True
+        log(f"AUTH unknown subcommand {a0}")
+        return False
+    return False
+
+
+
+def handle(sock, addr, root, features, log, auth_mode="none", auth_key=None):
     conn = Conn(sock, log)
     try:
         cmd, a0, a1, data = conn.read_msg()
@@ -555,6 +642,10 @@ def handle(sock, addr, root, features, log):
         maxdata = a1 or 256 * 1024
         conn.skip_checksum = a0 >= 0x01000001
         log(f"CNXN from {addr} maxdata={maxdata}: {data[:96]!r}")
+        if auth_mode != "none":
+            if not perform_auth(conn, auth_mode, auth_key, log):
+                log("AUTH failed; closing")
+                return
         banner = (
             b"device::ro.product.name=fake;ro.product.model=stub;"
             b"ro.product.device=stub;features=" + ",".join(features).encode()
@@ -607,6 +698,13 @@ def main():
     )
     parser.add_argument("--log-file", default=None, help="append message traces to this file")
     parser.add_argument("--verbose", action="store_true", help="print message traces to stdout")
+    parser.add_argument(
+        "--auth-mode",
+        choices=["none", "known", "approve"],
+        default="none",
+        help="simulate adbd AUTH handshake (known key or first-time approval)",
+    )
+    parser.add_argument("--auth-key", default=None, help="private/public PEM key for --auth-mode known")
     args = parser.parse_args()
 
     os.makedirs(args.root, exist_ok=True)
@@ -636,7 +734,9 @@ def main():
         conn, addr = srv.accept()
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         threading.Thread(
-            target=handle, args=(conn, addr, args.root, features, log), daemon=True
+            target=handle,
+            args=(conn, addr, args.root, features, log, args.auth_mode, args.auth_key),
+            daemon=True,
         ).start()
 
 

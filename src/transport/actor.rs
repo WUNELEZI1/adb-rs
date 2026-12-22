@@ -61,6 +61,8 @@ pub(super) struct Actor {
     /// Commands/write events received during the handshake must not be dropped (their oneshots would never complete);
     /// they are buffered and processed in order once the handshake finishes.
     deferred: VecDeque<Event>,
+    /// The TCP layer already sent our CNXN (to intercept STLS and upgrade to TLS first).
+    initial_cnxn_sent: bool,
 }
 
 impl Actor {
@@ -74,6 +76,7 @@ impl Actor {
         auth: Arc<AuthKey>,
         ready: Arc<Notify>,
         info: Arc<Mutex<DeviceInfo>>,
+        initial_cnxn_sent: bool,
     ) -> Self {
         Self {
             events_rx,
@@ -91,6 +94,7 @@ impl Actor {
             awaiting_confirm: false,
             peer_version: ADB_VERSION,
             deferred: VecDeque::new(),
+            initial_cnxn_sent,
         }
     }
 
@@ -159,12 +163,14 @@ impl Actor {
         // e.g. without `shell_v2` it rejects `shell,v2,raw:` and falls back to v1.
         let banner_bytes =
             format!("host::features={}\0", crate::protocol::host::features()).into_bytes();
-        self.send_raw(&AdbMessage::new(
-            A_CNXN,
-            ADB_VERSION,
-            self.max_data,
-            banner_bytes.clone(),
-        ))?;
+        if !self.initial_cnxn_sent {
+            self.send_raw(&AdbMessage::new(
+                A_CNXN,
+                ADB_VERSION,
+                self.max_data,
+                banner_bytes.clone(),
+            ))?;
+        }
 
         // adbd can drop the very first CNXN while it is still spinning up (the
         // device first appears as `offline`); adb itself answers this by

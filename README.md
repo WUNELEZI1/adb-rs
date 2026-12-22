@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64-blue.svg)](#requirements)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#dependencies)
-[![Tests](https://img.shields.io/badge/tests-137%20passing-success.svg)](#testing)
+[![Tests](https://img.shields.io/badge/tests-140%20passing-success.svg)](#testing)
 
 **Languages:** English · [简体中文](README.zh-CN.md) · [Русский](README.ru.md)
 
@@ -35,10 +35,10 @@ verified frame by frame rather than "close enough":
 | Area | What you get |
 | --- | --- |
 | Transport | USB via WinUSB/`androidusb.sys` (self-declared FFI) and ADB over TCP |
-| Protocol | CNXN/AUTH/OPEN/WRTE/OKAY/CLSE/FAIL, host services, forward and reverse |
+| Protocol | CNXN/AUTH/OPEN/WRTE/OKAY/CLSE/FAIL, host services, forward and reverse; `A_STLS` TLS 1.3 wireless-debugging transport with auto-reconnect |
 | File transfer | SYNC v1 and v2 (`sendrecv_v2`, `stat_v2`, LZ4 via `-z lz4`), recursive push/pull, symlinks, `--sync`, dry-run (`-n`), `-a` |
 | Shell | `shell_v2` with stdout/stderr separation and exit codes, PTY, stdin forwarding |
-| Pairing | Android 11+ `pair` over TLS 1.3 + SPAKE2 + AES-128-GCM |
+| Pairing | Android 11+ `pair` over TLS 1.3 + SPAKE2 + AES-128-GCM; paired key works for TLS wireless `connect` |
 | Discovery | `mdns check` / `mdns services` (mDNS PTR/SRV/A) |
 | i18n | English by default; `--language` / `ADB_LANG` for zh-CN, fr, ru, es, ar |
 | Extras | `backup`/`restore`, `install-multiple`, streamed APEX install, `bugreport`, `sideload`, `keygen`, `emu`, `server-status`, `track-devices`/`track-app` protobuf |
@@ -163,7 +163,7 @@ too.
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 137 tests (119 unit + 11 e2e + 7 features)
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 140 tests (122 unit + 11 e2e + 7 features)
 ```
 
 `tests/e2e.rs` drives the compiled binary against `scripts/fake-adbd.py`, a small Python stub
@@ -180,8 +180,10 @@ ANDROID_ADB_SERVER_PORT=15037 adb-rs connect 127.0.0.1:<printed port>
 Differential scripts live in `scripts/` (`compare-matrix.py`, `cross_version.py`, `extreme2.py`,
 `pair_e2e.sh`); they run the official adb and adb-rs against the same device and diff the output.
 `scripts/vusb/run_matrix.py` adds a Wine virtual-USB matrix (normal, off-brand/non-standard
-endpoints, CDC-ACM serial rejection, TCP control) against both adb-rs and official adb — see
-`docs/vusb-simulation-2026-12-22.md`.
+endpoints, mixed IN/OUT packet sizes, CDC-ACM serial rejection, AUTH known/first-time approval,
+TCP control) against both adb-rs and official adb — see
+`docs/vusb-simulation-2026-12-22.md` and the real Android 11 pair/TLS audit in
+`docs/real-device-audit-2026-12-22.md`.
 
 CI (`.github/workflows/ci.yml`) runs Linux lint/unit/e2e (`check`), native Windows unit tests
 (`windows-test`), Windows x64/x86 builds, and a real Android emulator end-to-end job

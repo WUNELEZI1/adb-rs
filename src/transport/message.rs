@@ -25,6 +25,10 @@ pub const ADB_MAX_DATA_USB: u32 = 256 * 1024;
 // ADB transport command identifiers ("CNXN", "AUTH", ... as little-endian u32).
 pub const A_SYNC: u32 = 0x434e_5953;
 pub const A_CNXN: u32 = 0x4e58_4e43;
+/// `STLS`: request/acknowledge a TLS 1.3 upgrade on this transport (Android 11+ wireless debugging).
+pub const A_STLS: u32 = 0x534c_5453;
+/// TLS upgrade protocol version (`A_STLS_VERSION`, AOSP adb.h).
+pub const A_STLS_VERSION: u32 = 0x0100_0000;
 pub const A_AUTH: u32 = 0x4854_5541;
 pub const A_OPEN: u32 = 0x4e45_504f;
 pub const A_OKAY: u32 = 0x5941_4b4f;
@@ -92,6 +96,7 @@ pub(super) fn cmd_name(c: u32) -> &'static str {
     match c {
         A_SYNC => "A_SYNC",
         A_CNXN => "A_CNXN",
+        A_STLS => "A_STLS",
         A_AUTH => "A_AUTH",
         A_OPEN => "A_OPEN",
         A_OKAY => "A_OKAY",

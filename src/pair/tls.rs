@@ -13,7 +13,8 @@
 //! support mutual self-signed certificates without a CA; this client needs only ~600 lines.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
 
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use rsa::RsaPrivateKey;
@@ -25,7 +26,9 @@ use crate::crypto::aes_gcm::Aes128Gcm;
 use crate::error::{Context, Result};
 
 mod keys;
+mod transport;
 use keys::*;
+pub use transport::{TlsReadHalf, TlsWriteHalf};
 
 const TLS_AES_128_GCM_SHA256: u16 = 0x1301;
 const GROUP_X25519: u16 = 0x001d;
@@ -68,10 +71,19 @@ pub struct TlsClient {
 impl TlsClient {
     /// Connect and complete the handshake. `cert_der` / `key` are the throwaway client certificate.
     pub fn connect(addr: &str, cert_der: &[u8], key: &RsaPrivateKey) -> Result<Self> {
-        let tcp = TcpStream::connect(addr).context("failed to connect to the pairing port")?;
+        // AOSP PairingClient uses a 10-second TCP connect timeout.
+        let tcp = connect_with_timeout(addr, Duration::from_secs(10))
+            .context("failed to connect to the pairing port")?;
         tcp.set_nodelay(true).ok();
-        tcp.set_read_timeout(Some(std::time::Duration::from_secs(15)))
-            .ok();
+        tcp.set_read_timeout(Some(Duration::from_secs(30))).ok();
+        let tls = Self::connect_stream(tcp, cert_der, key)?;
+        tls.tcp.set_read_timeout(None).ok();
+        Ok(tls)
+    }
+
+    /// Complete the TLS 1.3 handshake on an existing TCP stream (used both by pairing and by
+    /// STLS wireless-debugging connections, where the host comes back from `A_STLS`).
+    pub fn connect_stream(tcp: TcpStream, cert_der: &[u8], key: &RsaPrivateKey) -> Result<Self> {
         let mut tls = Self {
             tcp,
             pending: Vec::new(),
@@ -87,8 +99,31 @@ impl TlsClient {
         };
         tls.handshake(cert_der, key)?;
         tls.established = true;
-        tls.tcp.set_read_timeout(None).ok();
         Ok(tls)
+    }
+
+    /// Split the established TLS session into a blocking reader and writer (ADB over TLS).
+    pub fn into_halves(self) -> Result<(TlsReadHalf, TlsWriteHalf)> {
+        let write_tcp = self.tcp.try_clone().context("clone TLS socket")?;
+        let read = TlsReadHalf {
+            tcp: self.tcp,
+            key: self.server_key,
+            iv: self.server_iv,
+            seq: self.server_seq,
+            pending: self.pending,
+        };
+        let write = TlsWriteHalf {
+            tcp: write_tcp,
+            key: self.client_key,
+            iv: self.client_iv,
+            seq: self.client_seq,
+        };
+        Ok((read, write))
+    }
+
+    /// Bound later pairing reads (SPAKE2/PeerInfo exchange) so a dead peer cannot hang forever.
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) {
+        let _ = self.tcp.set_read_timeout(timeout);
     }
 
     fn handshake(&mut self, cert_der: &[u8], key: &RsaPrivateKey) -> Result<()> {
@@ -402,6 +437,23 @@ impl TlsClient {
     pub fn shutdown(&mut self) {
         let _ = self.tcp.shutdown(std::net::Shutdown::Both);
     }
+}
+
+fn connect_with_timeout(addr: &str, timeout: Duration) -> Result<TcpStream> {
+    let mut last_err = None;
+    for sa in addr
+        .to_socket_addrs()
+        .map_err(|e| crate::anyhow!("cannot resolve '{addr}': {e}"))?
+    {
+        match TcpStream::connect_timeout(&sa, timeout) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(match last_err {
+        Some(e) => crate::anyhow!("{e}"),
+        None => crate::anyhow!("no address found for '{addr}'"),
+    })
 }
 
 // ---- encoding helpers ----

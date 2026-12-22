@@ -209,7 +209,12 @@ pub fn handle_connection(
                 write_okay_data(&mut stream, b"OK")?;
             }
             HostService::GetState(serial) => {
-                let state = manager.get(&serial).map(|_| "device").unwrap_or("offline");
+                let state = manager
+                    .list()
+                    .into_iter()
+                    .find(|d| d.serial == serial)
+                    .map(|d| d.state.as_str())
+                    .unwrap_or("offline");
                 write_okay_data(&mut stream, state.as_bytes())?;
             }
             HostService::DeviceFeatures(serial) => {

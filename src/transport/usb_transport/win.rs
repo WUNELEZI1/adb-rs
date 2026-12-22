@@ -117,7 +117,9 @@ fn enumerate_usb_sync() -> Vec<UsbDevice> {
             bulk_in,
             bulk_out,
             max_packet_size: mps_in,
-            bulk_out_mps: mps_out.max(mps_in),
+            // Bulk OUT packetization/ZLP is defined by the OUT endpoint's own
+            // wMaxPacketSize; only fall back to the IN size if firmware reports 0.
+            bulk_out_mps: if mps_out == 0 { mps_in } else { mps_out },
             serial,
             vendor_id: vid,
             product_id: pid,

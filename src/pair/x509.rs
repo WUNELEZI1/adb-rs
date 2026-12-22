@@ -100,7 +100,15 @@ pub fn self_signed(cn: &str) -> Result<(Vec<u8>, RsaPrivateKey)> {
     let mut rng = rand::rng();
     let private =
         RsaPrivateKey::new(&mut rng, 2048).context("failed to generate the pairing RSA key")?;
-    let public = RsaPublicKey::from(&private);
+    let cert = self_signed_with_key(cn, &private)?;
+    Ok((cert, private))
+}
+
+/// Build a self-signed certificate for an **existing** RSA key (used for STLS wireless
+/// connections: adbd matches the certificate's public key against its trusted adb_keys).
+pub fn self_signed_with_key(cn: &str, private: &RsaPrivateKey) -> Result<Vec<u8>> {
+    let mut rng = rand::rng();
+    let public = RsaPublicKey::from(private);
 
     // serial: 16 random bytes as a positive integer
     let mut serial = [0u8; 16];
@@ -150,7 +158,7 @@ pub fn self_signed(cn: &str) -> Result<(Vec<u8>, RsaPrivateKey)> {
         }),
     ]);
 
-    Ok((cert, private))
+    Ok(cert)
 }
 
 #[cfg(test)]

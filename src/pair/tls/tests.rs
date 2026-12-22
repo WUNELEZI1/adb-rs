@@ -84,3 +84,42 @@ fn client_hello_has_expected_shape() {
     // legacy_version must be 0x0303
     assert_eq!(&ch[4..6], &[0x03, 0x03]);
 }
+
+#[test]
+fn transport_halves_roundtrip_large_payload_across_records() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accept = std::thread::spawn(move || listener.accept().unwrap().0);
+    let client = TcpStream::connect(addr).unwrap();
+    let server = accept.join().unwrap();
+
+    let key = [7u8; 16];
+    let iv = [9u8; 12];
+    let mut writer = TlsWriteHalf {
+        tcp: client,
+        key,
+        iv,
+        seq: 0,
+    };
+    let mut reader = TlsReadHalf {
+        tcp: server,
+        key,
+        iv,
+        seq: 0,
+        pending: Vec::new(),
+    };
+
+    let data: Vec<u8> = (0..40_000usize).map(|i| (i * 31 % 251) as u8).collect();
+    let send = data.clone();
+    let t = std::thread::spawn(move || {
+        writer.write_all(&send).unwrap();
+        writer.flush().unwrap();
+    });
+    let mut got = vec![0u8; data.len()];
+    reader.read_exact(&mut got).unwrap();
+    t.join().unwrap();
+    assert_eq!(got, data);
+}

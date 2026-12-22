@@ -15,8 +15,8 @@ use std::io::Write as _;
 use crate::auth::AuthKey;
 use crate::error::{Context, Result};
 use packet::{
-    PEER_INFO_SIZE, PEER_RSA_PUB_KEY, PairingCipher, TYPE_PEER_INFO, TYPE_SPAKE2_MSG,
-    build_peer_info, decode_header, encode_header, parse_peer_info,
+    PEER_DEVICE_GUID, PEER_INFO_SIZE, PEER_RSA_PUB_KEY, PairingCipher, TYPE_PEER_INFO,
+    TYPE_SPAKE2_MSG, build_peer_info, decode_header, encode_header, parse_peer_info,
 };
 use spake2::{Role, Spake2};
 use tls::TlsClient;
@@ -35,6 +35,7 @@ pub fn run(host_port: &str, code: &str) -> Result<()> {
     // TLS uses a throwaway self-signed certificate, which the server does not verify.
     let (cert_der, tls_key) = x509::self_signed("adb-rs-pair")?;
     let mut tls = TlsClient::connect(host_port, &cert_der, &tls_key)?;
+    tls.set_read_timeout(Some(std::time::Duration::from_secs(30)));
 
     // Channel binding: append the 64 TLS-exported bytes to the pairing code as the SPAKE2 password.
     let exporter = tls.export_keying_material(64);
@@ -87,7 +88,12 @@ pub fn run(host_port: &str, code: &str) -> Result<()> {
     let plain = cipher
         .decrypt(&body)
         .context("pairing failed: cannot decrypt the device response")?;
-    let (_, guid) = parse_peer_info(&plain);
+    let (peer_type, guid) = parse_peer_info(&plain);
+    if peer_type != PEER_DEVICE_GUID {
+        crate::bail!(
+            "pairing failed: device returned PeerInfo type {peer_type}, expected GUID ({PEER_DEVICE_GUID})"
+        );
+    }
     tls.shutdown();
 
     let guid = String::from_utf8_lossy(&guid);

@@ -19,6 +19,7 @@ function that must NOT be mistaken for ADB.
 import argparse
 import json
 import os
+import signal
 import socket
 import struct
 import subprocess
@@ -37,6 +38,8 @@ PROFILES = {
         [(3, 0x83, 8, 10), (2, 0x82, 64, 0), (2, 0x05, 64, 0)],
     ),
     "serial": (0x02, 0x02, 0x01, [(2, 0x81, 64, 0), (2, 0x02, 64, 0)]),
+    # Asymmetric endpoint packet sizes (bulk IN 512 / bulk OUT 64).
+    "mixed": (0xFF, 0x42, 0x01, [(2, 0x81, 512, 0), (2, 0x02, 64, 0)]),
 }
 
 
@@ -79,10 +82,14 @@ class Sim:
             "--root",
             self.args.root,
             "--log-file",
-            self.args.root + "/../adbd.log",
+            self.args.root.rstrip("/") + ".adbd.log",
         ]
         if self.args.features:
             cmd += ["--features", self.args.features]
+        if self.args.auth_mode != "none":
+            cmd += ["--auth-mode", self.args.auth_mode]
+        if self.args.auth_key:
+            cmd += ["--auth-key", self.args.auth_key]
         child = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         line = child.stdout.readline()
         port = int(line.split("127.0.0.1:")[1].split()[0])
@@ -229,12 +236,24 @@ def main():
     parser.add_argument("--root", default="/tmp/vusb-root")
     parser.add_argument("--profile", choices=sorted(PROFILES), default="adb")
     parser.add_argument("--features", default=None)
+    parser.add_argument("--auth-mode", default="none", choices=["none", "known", "approve"])
+    parser.add_argument("--auth-key", default=None)
     parser.add_argument("--in-chunk", type=int, default=4096)
     parser.add_argument("--log-file", default=None)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
     os.makedirs(args.root, exist_ok=True)
     sim = Sim(args)
+
+    def _on_term(_signum, _frame):
+        if sim.adbd_child is not None:
+            try:
+                sim.adbd_child.kill()
+            except OSError:
+                pass
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _on_term)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", args.port))

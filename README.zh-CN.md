@@ -31,10 +31,10 @@
 | 领域 | 能力 |
 | --- | --- |
 | 传输 | WinUSB / `androidusb.sys`（自声明 FFI）USB，以及 TCP 上的 ADB |
-| 协议 | CNXN/AUTH/OPEN/WRTE/OKAY/CLSE/FAIL、host 服务、forward 与 reverse |
+| 协议 | CNXN/AUTH/OPEN/WRTE/OKAY/CLSE/FAIL、host 服务、forward 与 reverse；`A_STLS` TLS 1.3 无线调试传输与自动重连 |
 | 文件传输 | SYNC v1/v2（`sendrecv_v2`、`stat_v2`、`-z lz4` 压缩）、递归 push/pull、符号链接、`--sync`、`-n` 干跑、`-a` |
 | Shell | `shell_v2`（stdout/stderr 分离 + 退出码）、PTY、stdin 转发 |
-| 配对 | Android 11+ `pair`（TLS 1.3 + SPAKE2 + AES-128-GCM） |
+| 配对 | Android 11+ `pair`（TLS 1.3 + SPAKE2 + AES-128-GCM）；配对后的密钥可直接用于无线 TLS `connect` |
 | 发现 | `mdns check` / `mdns services`（mDNS PTR/SRV/A） |
 | 国际化 | 默认英文；`--language` / `ADB_LANG` 支持 zh-CN、fr、ru、es、ar |
 | 其他 | `backup`/`restore`、`install-multiple`、APEX 流式安装、`bugreport`、`sideload`、`keygen`、`emu`、`server-status`、`track-devices`/`track-app` protobuf |
@@ -155,7 +155,7 @@ hex、FFI、通道、协议、LZ4）也都在本仓库内实现。
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 137 个用例（119 单测 + 11 端到端 + 7 新特性）
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 140 个用例（122 单测 + 11 端到端 + 7 新特性）
 ```
 
 `tests/e2e.rs` 用编译出的真实二进制驱动 `scripts/fake-adbd.py`——一个实现 CNXN、`sync:`（v1/v2、LZ4、ls_v2）
@@ -170,8 +170,9 @@ ANDROID_ADB_SERVER_PORT=15037 adb-rs connect 127.0.0.1:<打印出的端口>
 
 差分脚本位于 `scripts/`（`compare-matrix.py`、`cross_version.py`、`extreme2.py`、
 `pair_e2e.sh`），对同一设备分别运行官方 adb 与 adb-rs 并对比输出。
-`scripts/vusb/run_matrix.py` 提供 Wine 虚拟 USB 矩阵（常规设备、杂牌/非常规端点、CDC-ACM 串口拒绝、
-TCP 对照），同时跑 adb-rs 与官方 adb——见 `docs/vusb-simulation-2026-12-22.md`。
+`scripts/vusb/run_matrix.py` 提供 Wine 虚拟 USB 矩阵（常规设备、杂牌/非常规端点、IN/OUT 非对称包长、
+CDC-ACM 串口拒绝、AUTH 已知密钥/首次授权、TCP 对照），同时跑 adb-rs 与官方 adb——见
+`docs/vusb-simulation-2026-12-22.md` 与真实 Android 11 配对/TLS 审计 `docs/real-device-audit-2026-12-22.md`。
 
 CI（`.github/workflows/ci.yml`）包含：Linux 格式/静态检查/单测/假设备 e2e（`check`）、
 Windows 原生单测（`windows-test`）、Windows x64/x86 构建，以及真实 Android 模拟器的端到端

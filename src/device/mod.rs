@@ -70,20 +70,31 @@ impl DeviceManager {
     }
 
     pub fn list(&self) -> Vec<ManagedDevice> {
-        self.inner.lock().unwrap().values().cloned().collect()
+        let guard = self.inner.lock().unwrap();
+        guard
+            .values()
+            .map(|d| {
+                let mut copy = d.clone();
+                if !d.connection.ping() {
+                    copy.state = DeviceState::Offline;
+                }
+                copy
+            })
+            .collect()
     }
 
     pub fn get(&self, serial: &str) -> Option<DeviceConnection> {
         let guard = self.inner.lock().unwrap();
+        let usable = |d: &ManagedDevice| d.state == DeviceState::Online && d.connection.ping();
         if let Some(d) = guard.get(serial) {
-            return Some(d.connection.clone());
+            return usable(d).then(|| d.connection.clone());
         }
         // Also resolve by the device's *real* serial number (the value shown in
         // `devices`). This lets `-s <real_serial>` work even though the internal
         // map key may be the `VID:PID` fallback when the USB descriptor serial
         // was unreadable at discovery time.
         for d in guard.values() {
-            if d.serial == serial {
+            if d.serial == serial && usable(d) {
                 return Some(d.connection.clone());
             }
         }
@@ -272,6 +283,48 @@ impl DeviceManager {
         }
     }
 
+    /// Detect dead TCP transports, show them as offline, and reconnect them
+    /// (Android 11+ wireless debugging connections drop whenever Wi-Fi does;
+    /// official adb reconnects automatically too).
+    fn refresh_tcp(&self) {
+        let dead: Vec<(String, ManagedDevice)> = {
+            let guard = self.inner.lock().unwrap();
+            guard
+                .values()
+                .filter(|d| d.kind == ConnectionKind::Tcp && !d.connection.ping())
+                .map(|d| (d.serial.clone(), d.clone()))
+                .collect()
+        };
+        for (key, old) in dead {
+            let Some(addr) = old.addr else { continue };
+            let set_offline = |dm: &Self| {
+                let mut guard = dm.inner.lock().unwrap();
+                if let Some(slot) = guard.get_mut(&key)
+                    && slot.state != DeviceState::Offline
+                {
+                    slot.state = DeviceState::Offline;
+                    dm.changed.notify_waiters();
+                    warn!("TCP device {key} is offline; reconnecting");
+                }
+            };
+            set_offline(self);
+            match connect_tcp(addr, self.auth.clone()) {
+                Ok(conn) => {
+                    if conn.wait_ready_timeout(Duration::from_secs(10)) {
+                        let mut guard = self.inner.lock().unwrap();
+                        if let Some(slot) = guard.get_mut(&key) {
+                            slot.connection = conn;
+                            slot.state = DeviceState::Online;
+                        }
+                        self.changed.notify_waiters();
+                        info!("reconnected TCP device {key}");
+                    }
+                }
+                Err(e) => debug!("TCP reconnect {key} failed: {e:#}"),
+            }
+        }
+    }
+
     /// Spawn a background task that periodically refreshes USB devices.
     ///
     /// The loop honours `shutdown`: when it is signalled (Ctrl-C or
@@ -289,6 +342,7 @@ impl DeviceManager {
                 if let Err(e) = dm.refresh_usb() {
                     warn!("usb refresh error: {e:#}");
                 }
+                dm.refresh_tcp();
                 // Sleep in slices to stay responsive to shutdown (checked every 100 ms).
                 for _ in 0..30 {
                     if shutdown.is_set() {

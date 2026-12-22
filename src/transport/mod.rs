@@ -16,9 +16,10 @@ mod stream;
 
 #[allow(unused_imports)]
 pub use message::{
-    A_AUTH, A_CLSE, A_CNXN, A_OKAY, A_OPEN, A_SYNC, A_VERSION_MIN, A_VERSION_SKIP_CHECKSUM, A_WRTE,
-    ADB_AUTH_RSAPUBLICKEY, ADB_AUTH_SIGNATURE, ADB_AUTH_TOKEN, ADB_MAX_DATA_TCP, ADB_MAX_DATA_USB,
-    ADB_VERSION, AdbMessage, DecodeOutcome, decode_message, decode_message_ex,
+    A_AUTH, A_CLSE, A_CNXN, A_OKAY, A_OPEN, A_STLS, A_STLS_VERSION, A_SYNC, A_VERSION_MIN,
+    A_VERSION_SKIP_CHECKSUM, A_WRTE, ADB_AUTH_RSAPUBLICKEY, ADB_AUTH_SIGNATURE, ADB_AUTH_TOKEN,
+    ADB_MAX_DATA_TCP, ADB_MAX_DATA_USB, ADB_VERSION, AdbMessage, DecodeOutcome, decode_message,
+    decode_message_ex,
 };
 #[allow(unused_imports)]
 pub use stream::{DeviceConnection, DeviceInfo, StreamHandle, StreamReader, StreamWriter, TryRead};
@@ -36,6 +37,27 @@ pub fn spawn_connection(
     raw_tx: mpsc::Sender<Vec<u8>>,
     max_data: u32,
     auth: Arc<AuthKey>,
+) -> Result<DeviceConnection> {
+    spawn_connection_inner(raw_rx, raw_tx, max_data, auth, false)
+}
+
+/// Like [`spawn_connection`], but the caller already sent the host CNXN (used by
+/// the TCP transport so it can intercept `A_STLS` before the actor starts).
+pub(crate) fn spawn_connection_after_cnxn(
+    raw_rx: mpsc::Receiver<Vec<u8>>,
+    raw_tx: mpsc::Sender<Vec<u8>>,
+    max_data: u32,
+    auth: Arc<AuthKey>,
+) -> Result<DeviceConnection> {
+    spawn_connection_inner(raw_rx, raw_tx, max_data, auth, true)
+}
+
+fn spawn_connection_inner(
+    raw_rx: mpsc::Receiver<Vec<u8>>,
+    raw_tx: mpsc::Sender<Vec<u8>>,
+    max_data: u32,
+    auth: Arc<AuthKey>,
+    initial_cnxn_sent: bool,
 ) -> Result<DeviceConnection> {
     let (cmd_tx, cmd_rx) = mpsc::channel::<ActorCmd>(64);
     let (out_tx, out_rx) = mpsc::channel::<(u32, Vec<u8>)>(256);
@@ -88,6 +110,7 @@ pub fn spawn_connection(
         auth,
         ready.clone(),
         info.clone(),
+        initial_cnxn_sent,
     );
     std::thread::spawn(move || {
         actor.run();

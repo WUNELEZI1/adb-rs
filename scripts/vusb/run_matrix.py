@@ -177,7 +177,26 @@ class Matrix:
         )
         time.sleep(0.3)
 
-    def start_sim(self, profile, name, features=None):
+    def ensure_android_key(self):
+        """Make sure the prefix has an RSA key both adb-rs and official adb reuse."""
+        path = self.wine_prefix / "drive_c/users/user/.android/adbkey"
+        if path.exists():
+            return path
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        path.write_bytes(pem)
+        os.chmod(path, 0o600)
+        return path
+
+    def start_sim(self, profile, name, features=None, auth_mode="none", auth_key=None):
         root = self.tmp / f"root-{name}"
         root.mkdir(parents=True, exist_ok=True)
         log = self.tmp / f"vusb-{name}.jsonl"
@@ -196,6 +215,10 @@ class Matrix:
         ]
         if features:
             cmd += ["--features", features]
+        if auth_mode != "none":
+            cmd += ["--auth-mode", auth_mode]
+        if auth_key:
+            cmd += ["--auth-key", auth_key]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         line = proc.stdout.readline()
         if "vusb listening" not in line:
@@ -231,11 +254,23 @@ class Matrix:
         profiles = {
             "normal": ("adb", "2e17", "a001", "FakeADB001", 512, 200000),
             "weird": ("weird", "0bad", "c0de", "NoNameSer1", 64, 5000),
+            "mixed": ("mixed", "0bad", "c0de", "NoNameSer1", 64, 5000),
             "serial": ("serial", "2e17", "a001", "SerialDev1", 64, 0),
+            "auth-known": ("adb", "2e17", "a001", "FakeADB001", 512, 5000),
+            "auth-approve": ("adb", "2e17", "a001", "FakeADB001", 512, 5000),
         }
         profile, vid, pid, serial, mps, fsize = profiles[scenario]
         usb_path = rf"C:\fakeusb\usb#vid_{vid}&pid_{pid}#{serial}"
-        sim = self.start_sim(profile, f"{client}-{scenario}")
+        auth_mode = "none"
+        auth_key = None
+        if scenario == "auth-known":
+            auth_mode = "known"
+            auth_key = str(self.ensure_android_key())
+        elif scenario == "auth-approve":
+            auth_mode = "approve"
+        sim = self.start_sim(
+            profile, f"{client}-{scenario}", auth_mode=auth_mode, auth_key=auth_key
+        )
         self.kill_wine()
         srv_port = free_port()
         srv = None
@@ -305,6 +340,16 @@ class Matrix:
         summaries = [e for e in entries if e.get("event") == "summary"]
         data_opens = [e for e in entries if e.get("event") == "data_open"]
         detail["connections"] = len(summaries)
+        adbd_log_path = Path(str(sim["root"]) + ".adbd.log")
+        adbd_log = adbd_log_path.read_text(errors="replace") if adbd_log_path.exists() else ""
+        if scenario == "auth-known":
+            if "AUTH signature verified" not in adbd_log:
+                raise AssertionError(f"device did not verify AUTH signature; log:\n{adbd_log}")
+            detail["auth"] = "signature-verified"
+        elif scenario == "auth-approve":
+            if "AUTH signature rejected" not in adbd_log or "AUTH public key accepted" not in adbd_log:
+                raise AssertionError(f"approval flow not exercised; log:\n{adbd_log}")
+            detail["auth"] = "public-key-approved"
         if scenario == "serial":
             if data_opens:
                 raise AssertionError(f"serial profile opened bulk data: {data_opens}")
@@ -399,7 +444,11 @@ class Matrix:
         clients = ["adb-rs"]
         if self.official_dir:
             clients.append("official")
-        scenarios = self.args.scenarios.split(",") if self.args.scenarios else ["normal", "weird", "serial", "tcp"]
+        scenarios = (
+            self.args.scenarios.split(",")
+            if self.args.scenarios
+            else ["normal", "weird", "mixed", "serial", "auth-known", "auth-approve", "tcp"]
+        )
         failures = 0
         for scenario in scenarios:
             for client in clients:

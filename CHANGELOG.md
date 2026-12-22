@@ -16,10 +16,23 @@ All notable changes to this project are documented here. The format follows
 - `tests/features_e2e.rs`: end-to-end coverage for the new features against `scripts/fake-adbd.py`.
 - `scripts/vusb/`: Wine virtual-USB harness (WinUSB/SetupAPI/cfgmgr32 shims + virtual device
   simulator) and `run_matrix.py` matrix run against both adb-rs and official adb — normal,
-  off-brand with non-standard endpoints, CDC-ACM serial rejection and TCP control.
-  Report: `docs/vusb-simulation-2026-12-22.md`.
+  off-brand non-standard endpoints, asymmetric IN/OUT packet sizes, CDC-ACM serial rejection,
+  AUTH known/first-time approval and TCP control (14/14).
+  Reports: `docs/vusb-simulation-2026-12-22.md`, `docs/real-device-audit-2026-12-22.md`.
+- `A_STLS` TLS 1.3 wireless-debugging transport: reply to `A_STLS`, client-certificate TLS
+  handshake using the real ADB key, encrypted ADB stream, automatic offline state and TCP
+  auto-reconnect. Verified against the Android 11 emulator's TLS port.
+- Pairing audit hardening: reject non-`ADB_DEVICE_GUID` PeerInfo, enforce the AOSP NUL-reserved
+  public-key limit, add 10 s connect / 30 s read timeouts.
 
 ### Fixed
+- **ADB AUTH signature compatibility**: BoringSSL `RSA_verify(NID_sha1, token, 20, sig)` treats
+  the token as a pre-hashed digest (`SHA1 DigestInfo || raw token`); the previous `SHA1(token)`
+  signature would be rejected by real adbd when USB debugging authorization is required. Fixed and
+  cross-checked against the official adb signature and the virtual-USB AUTH flows.
+- TCP transports that die now show `offline` instead of a stale `device`, `get-state` reports
+  offline, and the monitor reconnects them automatically.
+- USB bulk-OUT chunking/ZLP now uses the OUT endpoint's own `wMaxPacketSize`.
 - `fake-adbd.py` parity fixes found by the official-adb control: honour
   `A_VERSION_SKIP_CHECKSUM` (checksum 0), return AOSP-shaped fixed `STAT`/`STA2` structs on
   missing files, and advertise `MAX_PAYLOAD` (1 MiB) instead of 4096 in CNXN.

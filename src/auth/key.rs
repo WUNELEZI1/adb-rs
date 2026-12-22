@@ -11,11 +11,9 @@
 use crate::error::{Context, Result};
 use crypto_bigint::BoxedUint;
 use rsa::pkcs1::DecodeRsaPrivateKey;
-use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey};
-use rsa::signature::{RandomizedSigner, SignatureEncoding};
 use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::{Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey};
 use sha1::Sha1;
 
 use crate::utils;
@@ -125,19 +123,24 @@ impl AuthKey {
         Ok(key)
     }
 
-    /// Sign an ADB auth token with SHA1 + PKCS#1 v1.5.
+    /// Sign an ADB auth token exactly like BoringSSL's `RSA_sign(NID_sha1, token, 20, ...)`.
     ///
-    /// Per the AOSP implementation, the device only ever verifies the signature
-    /// over the **raw token** bytes (`adbd_auth_verify` → `RSA_verify(NID_sha1,
-    /// token, …)`; the host side `adb_auth_sign` → `RSA_sign(NID_sha1, token,
-    /// …)`). Concatenating the CNXN banners here makes the device reject the
-    /// signature and tear the link down, so we must sign the token alone.
+    /// BoringSSL's `RSA_sign`/`RSA_verify` treat the input as an **already-computed
+    /// digest**: they wrap `SHA1 DigestInfo || input` in PKCS#1 v1.5 padding without
+    /// hashing it again. Android's `adbd_auth_verify` passes the raw 20-byte token,
+    /// so the signature block is `00 01 FF…FF 00 3021300906052b0e03021a05000414 || token`
+    /// (NOT `SHA1(token)`). Using a normal `SigningKey<Sha1>` hashes the token first,
+    /// which real adbd rejects; the official adb.exe signature confirms the raw form.
     pub fn sign_token(&self, token: &[u8]) -> Result<Vec<u8>> {
-        let signing_key = SigningKey::<Sha1>::from(self.private.clone());
-        let sig = signing_key
-            .try_sign_with_rng(&mut rand::rng(), token)
-            .context("ADB token signature failed")?;
-        Ok(sig.to_vec())
+        if token.len() != 20 {
+            crate::bail!("ADB auth token must be 20 bytes (got {})", token.len());
+        }
+        // `Pkcs1v15Sign::new::<Sha1>()` checks `hash_len == 20` and prefixes the
+        // SHA-1 DigestInfo, while `RsaPrivateKey::sign` treats `token` as the digest.
+        let padding = Pkcs1v15Sign::new::<Sha1>();
+        self.private
+            .sign_with_rng(&mut rand::rng(), padding, token)
+            .context("ADB token signature failed")
     }
 }
 
@@ -288,26 +291,38 @@ fn base64_encode(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsa::pkcs1v15::{Signature, VerifyingKey};
-    use rsa::signature::Verifier;
-    use sha1::Sha1;
-
-    /// The device verifies a SHA1 + PKCS#1 v1.5 signature over the **token
-    /// only** (`RSA_verify(NID_sha1, token, …)`). This exercises the real ADB
-    /// signing path (rand 0.10 keygen, rsa 0.10 SigningKey, PKCS#1 DER export)
-    /// end-to-end without needing a live device.
+    use rsa::traits::SignatureScheme;
+    use sha1::{Digest, Sha1};
     #[test]
-    fn sign_token_roundtrip_verifies() {
+    fn sign_token_matches_boringssl_raw_digest_semantics() {
         let key = AuthKey::generate().expect("generate key");
-        let token = b"adb-auth-challenge-0123456789abcdef";
+        let token = b"adb-auth-challenge-0";
 
         let sig = key.sign_token(token).expect("sign token");
+        assert_eq!(sig.len(), 256);
 
-        let verifying_key = VerifyingKey::<Sha1>::new(key.public.clone());
-        let signature = Signature::try_from(sig.as_slice()).expect("parse signature");
+        // BoringSSL RSA_verify(NID_sha1, token, 20, sig): SHA1 DigestInfo prefix
+        // followed by the raw token, NOT SHA1(token).
+        let ok = Pkcs1v15Sign::new::<Sha1>()
+            .verify(&key.public, token, &sig)
+            .is_ok();
         assert!(
-            verifying_key.verify(token, &signature).is_ok(),
-            "device-style SHA1+PKCS1v15 verification of the token-only signature must pass"
+            ok,
+            "device-style RSA PKCS#1 v1.5 verification of raw token failed"
+        );
+
+        // A signature over SHA1(token) (the old buggy behavior) must not verify.
+        let hashed: Vec<u8> = Sha1::digest(token).to_vec();
+        let hashed_sig = key
+            .private
+            .sign_with_rng(&mut rand::rng(), Pkcs1v15Sign::new::<Sha1>(), &hashed)
+            .unwrap();
+        let wrong = Pkcs1v15Sign::new::<Sha1>()
+            .verify(&key.public, token, &hashed_sig)
+            .is_ok();
+        assert!(
+            !wrong,
+            "hashed-token signature should be rejected by adbd semantics"
         );
     }
 
@@ -370,7 +385,7 @@ mod tests {
         };
         // A broken reconstruction would fail here.
         let _ = auth
-            .sign_token(b"challenge")
+            .sign_token(b"0123456789abcdefghij")
             .expect("sign with loaded legacy key");
     }
 }
