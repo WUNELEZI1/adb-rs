@@ -1,9 +1,5 @@
 # Project-level cargo configuration.
 #
-# Toolchain is pinned under /workspace:
-#   export RUSTUP_HOME=/workspace/.rustup
-#   export CARGO_HOME=/workspace/.cargo     # configured with the rsproxy mirror
-#
 # Dependencies are vendored into ./vendor (see [source] below), so offline
 # builds work out of the box.
 #

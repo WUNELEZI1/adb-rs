@@ -177,9 +177,9 @@ python3 scripts/fake-adbd.py --port 0 --root /tmp/fake-root --verbose
 ANDROID_ADB_SERVER_PORT=15037 adb-rs connect 127.0.0.1:<напечатанный порт>
 ```
 
-Дифференциальные скрипты находятся в `scripts/` (`compare-matrix.py`, `cross_version.py`,
-`extreme2.py`, `pair_e2e.sh`): они запускают официальный adb и adb-rs на одном устройстве
-и сравнивают вывод.
+`scripts/vusb/run_matrix.py` запускает Wine-матрицу виртуального USB (обычное устройство,
+нестандартные эндпоинты, асимметричный размер пакетов IN/OUT, отказ CDC-ACM serial,
+AUTH с известным ключом и первичным подтверждением, TCP-контроль) для adb-rs и официального adb.
 
 CI (`.github/workflows/ci.yml`) выполняет: Linux fmt/clippy/тесты/фейковый adbd (`check`),
 нативные тесты Windows (`windows-test`), сборки Windows x64/x86 и e2e-задачу на реальном

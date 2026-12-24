@@ -1,7 +1,7 @@
 #!/bin/sh
-# 32 位 wine 测试 runner：使用独立的 win32 prefix。
+# 32-bit wine test runner: uses an isolated win32 prefix.
 #
-# prefix 取值优先级：WINEPREFIX32 > 项目同级 .wine32 > wine 默认。
+# Prefix selection: WINEPREFIX32 > sibling ../.wine32 > wine default.
 set -e
 if [ -n "${WINEPREFIX32:-}" ]; then
     export WINEPREFIX="$WINEPREFIX32"

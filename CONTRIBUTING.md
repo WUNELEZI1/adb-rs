@@ -8,7 +8,7 @@ dependency-free footprint, so contributions are reviewed against those goals.
 - No new dependencies without prior discussion. The crate keeps a minimal, pure-Rust cryptography
   dependency set; protocol logic, CLI parsing, logging and runtime primitives are implemented here.
 - Behaviour changes must come with evidence: a wire capture from the official adb, an AOSP source
-  reference, or a differential test in `scripts/`.
+  reference, or a differential test.
 - No vendored code changes without updating the vendor checksums.
 
 ## Development setup
@@ -24,7 +24,7 @@ cargo +nightly build --release --target x86_64-pc-windows-gnu --offline
 ## Pull requests
 
 - Keep commits focused and describe *why* in the message.
-- Update `docs/` when you change protocol behaviour.
+- Keep the README and user-facing help in sync when protocol behaviour changes.
 - Add or update tests for every behavioural change.
 - Run the full gate above before pushing; CI runs the same commands.
 

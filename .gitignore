@@ -1,2 +1,14 @@
+# Build output
 /target
+
+# Local-only development notes and reports
+/develop/
+
+# Python test caches
+__pycache__/
+*.pyc
+
+# Local agent/IDE data
 .workbuddy/
+.idea/
+.vscode/

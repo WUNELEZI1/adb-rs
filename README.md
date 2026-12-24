@@ -177,13 +177,9 @@ python3 scripts/fake-adbd.py --port 0 --root /tmp/fake-root --verbose
 ANDROID_ADB_SERVER_PORT=15037 adb-rs connect 127.0.0.1:<printed port>
 ```
 
-Differential scripts live in `scripts/` (`compare-matrix.py`, `cross_version.py`, `extreme2.py`,
-`pair_e2e.sh`); they run the official adb and adb-rs against the same device and diff the output.
-`scripts/vusb/run_matrix.py` adds a Wine virtual-USB matrix (normal, off-brand/non-standard
+`scripts/vusb/run_matrix.py` provides a Wine virtual-USB matrix (normal, off-brand/non-standard
 endpoints, mixed IN/OUT packet sizes, CDC-ACM serial rejection, AUTH known/first-time approval,
-TCP control) against both adb-rs and official adb — see
-`docs/vusb-simulation-2026-12-22.md` and the real Android 11 pair/TLS audit in
-`docs/real-device-audit-2026-12-22.md`.
+TCP control) against both adb-rs and official adb.
 
 CI (`.github/workflows/ci.yml`) runs Linux lint/unit/e2e (`check`), native Windows unit tests
 (`windows-test`), Windows x64/x86 builds, and a real Android emulator end-to-end job
@@ -200,7 +196,7 @@ releases are handled by `release.yml` and remain build-and-publish only.
 - `adb ls -l`'s `total` line is byte-derived; `st_blocks` is not available over SYNC v1.
 - `backup`/`restore` exist for command parity, but Android 12+ deprecated them and requires GUI
   confirmation (10 s timeout).
-- USB data transfer is exercised under Wine with a WinUSB/SetupAPI shim + virtual device (`scripts/vusb/`), matching official adb packet-for-packet on the tested scenarios; a physical Windows host is still recommended before release because `WinUSB.sys`, real PnP events and firmware quirks are not simulated.
+- USB data transfer is exercised under Wine with a WinUSB/SetupAPI shim + virtual device (`scripts/vusb/`); a physical Windows host is still recommended before release because `WinUSB.sys`, real PnP events and firmware quirks are not simulated.
 - adb-rs and official adb both bind `127.0.0.1:5037`; run them one at a time.
 
 ## License
