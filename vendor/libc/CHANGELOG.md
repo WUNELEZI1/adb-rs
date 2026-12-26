@@ -1,5 +1,288 @@
 # Changelog
 
+## [0.2.192](https://github.com/rust-lang/libc/compare/0.2.191...0.2.192) - 2026-12-20
+
+### Support
+
+- Add support for `aarch64-unknown-qtee` ([#5730](https://github.com/rust-lang/libc/pull/5730))
+- Emscripten: Add support for `wasm64-unknown-emscripten` ([#5611](https://github.com/rust-lang/libc/pull/5611))
+- WASI: Test `wasm32-wasip3` in CI ([#5788](https://github.com/rust-lang/libc/pull/5788))
+
+### Added
+
+- AIX: Add `_PATH_BSHELL` ([#5676](https://github.com/rust-lang/libc/pull/5676))
+- Android aarch64: Add missing syscall constants ([#5743](https://github.com/rust-lang/libc/pull/5743))
+- Android, Linux: Add `PROCMAP_QUERY` and `PAGEMAP_SCAN` bindings ([#5665](https://github.com/rust-lang/libc/pull/5665))
+- Apple: Add `proc_regioninfo`, `proc_regionwithpathinfo`, and `PROC_PIDREGIONPATHINFO` ([#5807](https://github.com/rust-lang/libc/pull/5807))
+- BSD: Add `IP_PORTRANGE` and its values ([#5763](https://github.com/rust-lang/libc/pull/5763))
+- BSD: Add `posix_spawn_file_actions_add(f)chdir_np` on FreeBSD and `posix_spawn_file_actions_add(f)chdir` on NetBSD and OpenBSD ([#5795](https://github.com/rust-lang/libc/pull/5795))
+- FreeBSD: Add `KVME_TYPE_GUARD` ([#5687](https://github.com/rust-lang/libc/pull/5687))
+- Haiku: Add `EV_ENABLE` and `EV_RECEIPT` ([#5835](https://github.com/rust-lang/libc/pull/5835))
+- Haiku: Add `posix_spawn_file_actions_add(f)chdir(_np)` ([#5817](https://github.com/rust-lang/libc/pull/5817))
+- Hurd: Add `_PATH_DEFPATH` and `_PATH_BSHELL` ([#5721](https://github.com/rust-lang/libc/pull/5721))
+- Hurd: Add `_POSIX_VDISABLE` ([#5815](https://github.com/rust-lang/libc/pull/5815))
+- Hurd: Add more ioctl request constants ([#5696](https://github.com/rust-lang/libc/pull/5696))
+- Hurd: Provide the `Elf32_*` and `Elf64_*` types regardless of pointer width ([#5771](https://github.com/rust-lang/libc/pull/5771))
+- Illumos: Add `_PATH_BSHELL` and `_PATH_DEFPATH` ([#5690](https://github.com/rust-lang/libc/pull/5690))
+- Illumos: Add `wait4` ([#5742](https://github.com/rust-lang/libc/pull/5742))
+- Linux aarch64: Add `SYS_fchmodat2` ([#5731](https://github.com/rust-lang/libc/pull/5731))
+- Linux, L4Re: Add `_SC_MINSIGSTKSZ` ([#5828](https://github.com/rust-lang/libc/pull/5828))
+- Linux-GNU: Add the fd-based mount API: `fsopen`, `fsmount`, `fsconfig`, `fspick`, `move_mount`, `open_tree`, and `mount_setattr` ([#5564](https://github.com/rust-lang/libc/pull/5564))
+- Linux: Add `capget`, `capset`, and the `CAP_*` constants ([#5764](https://github.com/rust-lang/libc/pull/5764))
+- Linux: Add `mmc_ioc_cmd`, `MMC_IOC_CMD`, and the rest of `linux/mmc/ioctl.h` ([#5762](https://github.com/rust-lang/libc/pull/5762))
+- Linux: Add fs-verity bindings from `linux/fsverity.h` ([#5773](https://github.com/rust-lang/libc/pull/5773))
+- NetBSD: Add `memfd_create` and the `MFD_*` constants ([#5750](https://github.com/rust-lang/libc/pull/5750))
+- NuttX: Add `ICANON`, `ECHO`, and `TCSANOW` ([#5647](https://github.com/rust-lang/libc/pull/5647))
+- NuttX: Add `sem_init`, `sem_destroy`, and `sem_getvalue` ([#5555](https://github.com/rust-lang/libc/pull/5555))
+- OpenBSD: Add `NBBY` and `howmany` ([#5820](https://github.com/rust-lang/libc/pull/5820))
+- OpenBSD: Add `cpustats` and related constants from `sys/sched.h` ([#5734](https://github.com/rust-lang/libc/pull/5734))
+- OpenBSD: Add `uvmexp` and the `VM_*` constants ([#5658](https://github.com/rust-lang/libc/pull/5658))
+- OpenBSD: Add bindings from `netinet/if_ether.h` ([#5824](https://github.com/rust-lang/libc/pull/5824))
+- QNX: Add `ionotify`, `_pulse`, and `SIGEV_PULSE` bindings ([#5783](https://github.com/rust-lang/libc/pull/5783))
+- Redox: Add `dl_iterate_phdr` ([#5678](https://github.com/rust-lang/libc/pull/5678))
+- Redox: Add `if_nameindex`, `if_freenameindex`, and more socket constants ([#5796](https://github.com/rust-lang/libc/pull/5796))
+- Redox: Add a number of missing constants ([#5695](https://github.com/rust-lang/libc/pull/5695))
+- Redox: Add more `_SC_*` constants ([#5652](https://github.com/rust-lang/libc/pull/5652))
+- Solaris: Add `_CS_PATH` and `_PATH_BSHELL` ([#5690](https://github.com/rust-lang/libc/pull/5690))
+- Unix, Fuchsia, QuRT: Add `tzset` ([#5792](https://github.com/rust-lang/libc/pull/5792))
+- Unix: Add `icmp6_filter`, `ICMP6_FILTER`, and the `ICMP6_FILTER_*` macros where supported ([#5538](https://github.com/rust-lang/libc/pull/5538))
+- WASI: Add `pipe` and `pipe2` ([#5831](https://github.com/rust-lang/libc/pull/5831))
+
+### Fixed
+
+- **breaking** Linux-GNU: Change the type of `CLONE_CLEAR_SIGHAND` and `CLONE_INTO_CGROUP` to `c_ulonglong`, since their values do not fit in `c_int`. Both were deprecated ahead of this change. ([#3585](https://github.com/rust-lang/libc/pull/3585))
+- ESP-IDF: Correct the signature of `gethostname` ([#5732](https://github.com/rust-lang/libc/pull/5732))
+- ESP-IDF: Correct the type of `wchar_t` ([#5732](https://github.com/rust-lang/libc/pull/5732))
+- ESP-IDF: Fix the layout of the `pthread` lock types ([#5732](https://github.com/rust-lang/libc/pull/5732))
+- ESP-IDF: Link `strerror_r` to `__xpg_strerror_r` ([#5732](https://github.com/rust-lang/libc/pull/5732))
+- ESP-IDF: Remove the nonexistent `c_line` field from `termios` ([#5732](https://github.com/rust-lang/libc/pull/5732))
+- ESP-IDF: Set `IF_NAMESIZE` and `IFNAMSIZ` to 6 ([#5732](https://github.com/rust-lang/libc/pull/5732))
+- Emscripten: Fix the ABI of a number of types and the value of some constants on 64-bit targets ([#5611](https://github.com/rust-lang/libc/pull/5611))
+- Fuchsia: Fix the value of `EFD_CLOEXEC` ([#5719](https://github.com/rust-lang/libc/pull/5719))
+- Hurd: Fix `makedev` to mask the major and minor numbers ([#5781](https://github.com/rust-lang/libc/pull/5781))
+- Hurd: Fix the link name of `res_init` ([#5761](https://github.com/rust-lang/libc/pull/5761))
+- Hurd: Fix the type of `PTHREAD_MUTEX_NORMAL` and remove the nonexistent `PTHREAD_MUTEX_TIMED` ([#5782](https://github.com/rust-lang/libc/pull/5782))
+- Hurd: Fix the value of `MSG_CMSG_CLOEXEC` ([#5760](https://github.com/rust-lang/libc/pull/5760))
+- Hurd: Make `speed_t` unsigned ([#5809](https://github.com/rust-lang/libc/pull/5809))
+- Hurd: Rename the misspelled `RB_KBD` to `RB_KDB` ([#5756](https://github.com/rust-lang/libc/pull/5756))
+- Linux, L4Re: Fix operator precedence in `ELF32_R_INFO` and `ELF64_R_INFO` ([#5825](https://github.com/rust-lang/libc/pull/5825))
+- Linux-GNU riscv32: Use the 64-bit layout for `timex` ([#5717](https://github.com/rust-lang/libc/pull/5717))
+- Linux-GNU: Fix `cfg` typos that excluded `mips64` and `mips64r6` from MIPS-specific definitions ([#5651](https://github.com/rust-lang/libc/pull/5651))
+- Linux: Correct the `_IOC_*` constants on MIPS R6 ([#5822](https://github.com/rust-lang/libc/pull/5822))
+- NetBSD aarch64: Fix `_ALIGNBYTES`, which corrects the `CMSG_*` helpers ([#5814](https://github.com/rust-lang/libc/pull/5814))
+- Newlib: Restore `st_atime`, `st_mtime`, and `st_ctime` in `stat`, which fixes building `std` on ESP-IDF and RTEMS ([#5662](https://github.com/rust-lang/libc/pull/5662))
+- NuttX: Fix the definition of `pollfd` and the type of the `POLL*` constants ([#5555](https://github.com/rust-lang/libc/pull/5555))
+- NuttX: Fix the size of `pthread_mutex_t`, `pthread_cond_t`, `pthread_rwlock_t`, and `sem_t` ([#5555](https://github.com/rust-lang/libc/pull/5555))
+- NuttX: Fix the size of `sigset_t` ([#5816](https://github.com/rust-lang/libc/pull/5816))
+- OHOS: Stop linking `scanf`, `fscanf`, and `sscanf` to the unexported `__isoc99_*` aliases ([#5794](https://github.com/rust-lang/libc/pull/5794))
+- Redox: Correct `RLIMIT_NLIMITS` and rename the misspelled `VSWTC` to `VSWTCH` ([#5695](https://github.com/rust-lang/libc/pull/5695))
+- Redox: Correct the value of several `_SC_*` constants ([#5652](https://github.com/rust-lang/libc/pull/5652))
+
+### Changed
+
+- Hurd: Use the `Elf32_*` and `Elf64_*` types directly in `dl_phdr_info` ([#5802](https://github.com/rust-lang/libc/pull/5802))
+- Hurd: Use the shared `unix` definitions of `in_addr_t`, `in_port_t`, `pid_t`, `uid_t`, `gid_t`, and other duplicated items. This removes the internal `__pid_t`, `__uid_t`, and `__gid_t` aliases. ([#5768](https://github.com/rust-lang/libc/pull/5768)), ([#5769](https://github.com/rust-lang/libc/pull/5769)), ([#5805](https://github.com/rust-lang/libc/pull/5805)), ([#5808](https://github.com/rust-lang/libc/pull/5808)), ([#5811](https://github.com/rust-lang/libc/pull/5811))
+- WASI: Restrict `__wasilibc_fd_renumber` to `wasip1`, matching wasi-libc ([#5788](https://github.com/rust-lang/libc/pull/5788))
+
+### Removed
+
+- ESP-IDF: Remove `flock`, which is declared in the headers but not implemented ([#5660](https://github.com/rust-lang/libc/pull/5660))
+- Hurd: Remove `RTLD_DI_MAX`, which is internal to glibc ([#5833](https://github.com/rust-lang/libc/pull/5833))
+- Hurd: Remove internal glibc items such as `__pthread`, `__pthread_equal`, `__rusage_who`, `_IO_FILE`, and `__S_*` ([#5758](https://github.com/rust-lang/libc/pull/5758)), ([#5772](https://github.com/rust-lang/libc/pull/5772)), ([#5784](https://github.com/rust-lang/libc/pull/5784)), ([#5804](https://github.com/rust-lang/libc/pull/5804))
+- Hurd: Remove items that are not provided by the C library, such as `fallocate64`, `PTHREAD_STACK_MIN`, and several `sockaddr_*` types ([#5803](https://github.com/rust-lang/libc/pull/5803))
+- Hurd: Remove the `_PATH_*` constants from `netdb.h` ([#5721](https://github.com/rust-lang/libc/pull/5721))
+- Hurd: Remove the custom locale types in favor of the opaque `locale_t` ([#5770](https://github.com/rust-lang/libc/pull/5770))
+- Hurd: Remove the unusable `USRQUOTA` and `GRPQUOTA` ([#5757](https://github.com/rust-lang/libc/pull/5757))
+
+
+## [0.2.191](https://github.com/rust-lang/libc/compare/0.2.190...0.2.191) - 2026-10-16
+
+### Support
+
+- Emscripten: Support v4.0.12 to v6.0.11 ([#5610](https://github.com/rust-lang/libc/pull/5610))
+
+### Added
+
+- Apple: Add `F_SETNOSIGPIPE` and `F_GETNOSIGPIPE` ([#5609](https://github.com/rust-lang/libc/pull/5609))
+- Apple: add `ifaliasreq` and `in6_aliasreq` ([#5557](https://github.com/rust-lang/libc/pull/5557))
+- FreeBSD: Add `PT_*` constants ([#5625](https://github.com/rust-lang/libc/pull/5625))
+- Haiku: Add `AI_*` and `NI_*` constants from netdb.h ([#5585](https://github.com/rust-lang/libc/pull/5585))
+- Hurd: Add `POSIX_SPAWN_*` flags ([#5578](https://github.com/rust-lang/libc/pull/5578))
+- NuttX: Add `AT_SYMLINK_NOFOLLOW` ([#5614](https://github.com/rust-lang/libc/pull/5614))
+- OpenBSD: Add `sensordev` ([#5534](https://github.com/rust-lang/libc/pull/5534))
+- QuRT: Add `isatty` ([#5618](https://github.com/rust-lang/libc/pull/5618))
+- WASI: Add `pthread_condattr_{get,set}clock` ([#5626](https://github.com/rust-lang/libc/pull/5626))
+
+### Fixed
+
+- FreeBSD-aarch64: Fix `gpregs` and `fpregs` ([#5603](https://github.com/rust-lang/libc/pull/5603))
+
+### Changed
+
+- AIX: Restore 'c_ulong' as the type of 'statvfs.f_fsid'. ([#5616](https://github.com/rust-lang/libc/pull/5616))
+- Android: Make `prop_info` an extern type ([#5561](https://github.com/rust-lang/libc/pull/5561))
+- Apple: Mach API is now available on non-MacOS targets again. This should resolve some issues building ecosystem crates. ([#5612](https://github.com/rust-lang/libc/pulls/5612)), ([#5636](https://github.com/rust-lang/libc/pull/5636))
+- FreeBSD: Add back `NOTE_PCTRLMASK` with a deprecation warning ([#5600](https://github.com/rust-lang/libc/pull/5600))
+
+
+## [0.2.190](https://github.com/rust-lang/libc/compare/0.2.189...0.2.190) - 2026-10-02
+
+There is now a single config for enabling 64-bit `time_t`: `libc_unstable_time64`. This can be set
+unconditionally; it opts in to 64-bit `time_t` on the following platforms that use 32-bit by
+default:
+
+* 32-bit Linux-GNU
+* 32-bit Linux-uClibc
+* 32-bit Linux-musl. Note that setting this flag also enables some other changes that happend in
+  musl v1.2.
+* 32-bit Windows-GNU
+* ESP-IDF (all targets with this environment are 32-bit)
+
+Most other 32-bit platforms are either already using 64-bit `time_t`, or are considered legacy
+and will not be gaining support from their upstream maintainers.
+
+You can enable this using `RUSTFLAGS`:
+
+```sh
+RUSTFLAGS='--cfg=libc_unstable_time64' cargo ...
+```
+
+Note that there may still be some changes to features gated by this config option, hence "unstable"
+in its name. In the near future we will rename it to just `libc_time64`. Until then, please test it
+out and report any bugs you find!
+
+### Support
+
+- Add initial support for HelenOS ([#4355](https://github.com/rust-lang/libc/pull/4355))
+
+### Added
+
+We are slowly filling out the `Default` implementations, to reduce the need for `mem::zeroed()` in user code:
+
+- Unix: Implement `Default` for a number of structs, especially on Apple platforms ([#5576](https://github.com/rust-lang/libc/pull/5576))
+- Linux, NetBSD: Give `statvfs` a `Default` impl ([#5583](https://github.com/rust-lang/libc/pull/5583))
+- Linux: Add `Default` to a `linux/can.rs` structs ([#5257](https://github.com/rust-lang/libc/pull/5257))
+
+Other additions:
+
+- Expose the `libc_unstable_time64` cfg ([#5411](https://github.com/rust-lang/libc/pull/5411))
+- Android, Glibc: Add `pthread_gettid_np` ([#5359](https://github.com/rust-lang/libc/pull/5359))
+- Android: Add `RTLD_NEXT` ([#5323](https://github.com/rust-lang/libc/pull/5323))
+- Android: Add reuseport BPF socket options ([#5366](https://github.com/rust-lang/libc/pull/5366))
+- Apple: Add TCP header flags, options and SACK limits ([#5358](https://github.com/rust-lang/libc/pull/5358))
+- Apple: Add `NET_RT_DUMP2` ([#5442](https://github.com/rust-lang/libc/pull/5442))
+- Apple: Add `posix_spawn_file_actions_add(f)chdir(_np)` ([#5558](https://github.com/rust-lang/libc/pull/5558))
+- BSD: Add `BPF_WORDALIGN` ([#5320](https://github.com/rust-lang/libc/pull/5320))
+- BSD: Add `lchmod` and `lchflags` where supported ([#5400](https://github.com/rust-lang/libc/pull/5400))
+- BSD: Add `minherit` and related constants ([#4849](https://github.com/rust-lang/libc/pull/4849))
+- Docs: Add more links to public headers and manual pages ([#5407](https://github.com/rust-lang/libc/pull/5407)), ([#5485](https://github.com/rust-lang/libc/pull/5485))
+- Emscripten: Add epoll support ([#5427](https://github.com/rust-lang/libc/pull/5427))
+- FreeBSD: Add `AT_RENAME_*` and `RENAME_*` constants ([#5560](https://github.com/rust-lang/libc/pull/5560))
+- FreeBSD: Add `renameat2` ([#5563](https://github.com/rust-lang/libc/pull/5563))
+- FreeBSD: Add `rt_msghdr` and `rt_metrics` ([#5367](https://github.com/rust-lang/libc/pull/5367))
+- Hurd: Add handling of LFS under `libc_unstable_gnu_time_bits` ([#5242](https://github.com/rust-lang/libc/pull/5242))
+- Linux-GNU: Add `environ` ([#5339](https://github.com/rust-lang/libc/pull/5339))
+- Linux-GNU: Add the new `f_type` field to `statvfs` and `statvfs64` ([#5434](https://github.com/rust-lang/libc/pull/5434))
+- Linux-like: Add additional `STATX_*` constants ([#5412](https://github.com/rust-lang/libc/pull/5412))
+- Linux-musl, Emscripten: Add `SIGEV_THREAD_ID` ([#5375](https://github.com/rust-lang/libc/pull/5375))
+- Linux-musl: Add `*_SUPER_MAGIC` constants ([#5453](https://github.com/rust-lang/libc/pull/5453))
+- Linux-musl: Make `statx` always available ([#5448](https://github.com/rust-lang/libc/pull/5448))
+- Linux-s390x: Add `max_align_t` ([#5389](https://github.com/rust-lang/libc/pull/5389))
+- Linux: Add `BCACHEFS_SUPER_MAGIC` ([#5516](https://github.com/rust-lang/libc/pull/5516))
+- Linux: Add `ETH_P_LLDP` ([#5438](https://github.com/rust-lang/libc/pull/5438))
+- Linux: Add `FUTEX_ROBUST_UNLOCK` and `FUTEX_ROBUST_LIST32` ([#5525](https://github.com/rust-lang/libc/pull/5525))
+- Linux: Add `NLMSG_*` helpers ([#5321](https://github.com/rust-lang/libc/pull/5321))
+- Linux: Update the definition of `siginfo_t` and add more getter functions ([#5345](https://github.com/rust-lang/libc/pull/5345))
+- Musl riscv64: Add `SYS_futex_waitv` ([#5527](https://github.com/rust-lang/libc/pull/5527))
+- Newlib: Add `__errno` ([#5346](https://github.com/rust-lang/libc/pull/5346))
+- OpenBSD: Add `RTLD_NODELETE` and `RTLD_NOLOAD` ([#5377](https://github.com/rust-lang/libc/pull/5377))
+- OpenBSD: Add `getexecpath` ([#5465](https://github.com/rust-lang/libc/pull/5465))
+- OpenBSD: Add bindings from `sensors.h` ([#5510](https://github.com/rust-lang/libc/pull/5510))
+- OpenBSD: Add missing `HW_*` sysctl constants ([#5371](https://github.com/rust-lang/libc/pull/5371))
+- QNX: Add definitions for io-sock ([#5469](https://github.com/rust-lang/libc/pull/5469))
+- Redox: Add `FILENAME_MAX` ([#5530](https://github.com/rust-lang/libc/pull/5530))
+- Redox: Add `clock_settime` and `pause` ([#5363](https://github.com/rust-lang/libc/pull/5363))
+- Redox: Add `getrandom` bindings ([#5333](https://github.com/rust-lang/libc/pull/5333))
+- Unix: Add RFC 3678 multicast `group_req`/`group_source_req` and `MCAST_*` where supported ([#5236](https://github.com/rust-lang/libc/pull/5236))
+- Unix: Add `HOST_NAME_MAX` ([#5531](https://github.com/rust-lang/libc/pull/5531))
+- Unix: Add `_PATH_BSHELL` and `_PATH_DEFPATH` where available ([#5449](https://github.com/rust-lang/libc/pull/5449))
+- WASI: Add `SOCK_CLOEXEC` ([#5336](https://github.com/rust-lang/libc/pull/5336))
+- WASI: Add locale category constants ([#5378](https://github.com/rust-lang/libc/pull/5378))
+- WASI: Add more pthread APIs ([#5310](https://github.com/rust-lang/libc/pull/5310))
+- uClibc: Support 64-bit `time_t` on 32-bit platforms via cfg ([#5261](https://github.com/rust-lang/libc/pull/5261))
+
+### Deprecated
+
+- AIX: deprecate `_kernel_simple_lock` ([#5380](https://github.com/rust-lang/libc/pull/5380))
+- Deprecate integer `*_MIN`/`*_MAX` in favor of e.g. `c_int::MAX` ([#5404](https://github.com/rust-lang/libc/pull/5404))
+- Fuchsia: Deprecate types that do not exist upstream ([#5127](https://github.com/rust-lang/libc/pull/5127))
+- Hurd: Deprecate `fallocate64`, which does not exist on the platform ([#5242](https://github.com/rust-lang/libc/pull/5242))
+- Hurd: Deprecate redundant `glob64` types and routines ([#5242](https://github.com/rust-lang/libc/pull/5242))
+- L4Re: deprecate LFS bindings ([#5173](https://github.com/rust-lang/libc/pull/5173))
+- OpenBSD: Deprecate `syscall`, `mincore`, and `KERN_NSELCOLL`, all of which have been removed upstream ([87992e9895c2](https://github.com/rust-lang/libc/commit/87992e9895c2bfc6daab97d2e8f20ae895fd9f7b))
+- Unix: Deprecate the POSIX-obsoleted `tmpnam`, `tempnam` ([#5478](https://github.com/rust-lang/libc/pull/5478))
+
+### Fixed
+
+- **breaking** AIX: Change the type of `BPF_ALIGNMENT` to `size_t`  to match upstream and harmonize with other platforms. ([#5373](https://github.com/rust-lang/libc/pull/5373))
+- **breaking** Apple: change the type of `BPF_ALIGNMENT` to `size_t` to match upstream and harmonize with other platforms. ([#5348](https://github.com/rust-lang/libc/pull/5348))
+- Exclude non-required repository files from the published crate ([#5312](https://github.com/rust-lang/libc/pull/5312))
+- AIX: Correct the function signature in `fileops_t.fo_select` ([#5380](https://github.com/rust-lang/libc/pull/5380))
+- AIX: Fix the alignment of `file` ([#5380](https://github.com/rust-lang/libc/pull/5380))
+- Android: Add missing padding to `ucontext_t` ([#5189](https://github.com/rust-lang/libc/pull/5189))
+- Android: Fix the value of RISC-V `O_` flags ([#5554](https://github.com/rust-lang/libc/pull/5554))
+- Fuchsia: Correct `mcontext_t` and `ucontext_t` and make them usable on more platforms ([#5127](https://github.com/rust-lang/libc/pull/5127))
+- Fuchsia: Fix available fields in `glob_t` and `statvfs` ([#5127](https://github.com/rust-lang/libc/pull/5127))
+- Fuchsia: Fix the definition of `sigevent` and correct the layout of other `pthread.h` types ([#5127](https://github.com/rust-lang/libc/pull/5127))
+- Haiku: Correct the definition of `sem_t` ([#5351](https://github.com/rust-lang/libc/pull/5351))
+- Linux-GNU: Fix the padding field in `statvfs64` on 32-bit RISC-V ([#5518](https://github.com/rust-lang/libc/pull/5518))
+- Linux: Correct PowerPC64 speed symbols with elfv2 ([#5342](https://github.com/rust-lang/libc/pull/5342))
+- Linux: Fix syscall numbers on 32-bit RISC-V ([#5455](https://github.com/rust-lang/libc/pull/5455))
+- Musl riscv64: Fix the definition of `ipc_perm` ([#5527](https://github.com/rust-lang/libc/pull/5527))
+- Musl riscv64: Fix the name of the `uc_flags` field in `ucontext_t` ([#5527](https://github.com/rust-lang/libc/pull/5527))
+- NetBSD: Fix `WIFSTOPPED` ([#5458](https://github.com/rust-lang/libc/pull/5458))
+- Newlib: Update the `time_t` alias. This is a correction on Arm32 RTEMS ([#5132](https://github.com/rust-lang/libc/pull/5132))
+- NuttX: Correct `O_` open flags ([#5414](https://github.com/rust-lang/libc/pull/5414))
+- RTEMS: Correct `socket.h` definitions ([#5313](https://github.com/rust-lang/libc/pull/5313))
+- RTEMS: Correct the size of clock and storage type aliases  ([#5450](https://github.com/rust-lang/libc/pull/5450))
+- Redox: Correct `signal.h` types ([#5436](https://github.com/rust-lang/libc/pull/5436))
+
+### Changed
+
+- The unstable cfg `libc_unstable_musl_v1_2_3` has been renamed to a more accurate
+  `libc_unstable_musl_v1_2`. The old version will continue to work for now, but will be removed in
+  1-2 releases. ([#5376](https://github.com/rust-lang/libc/pull/5376))
+- AIX: Make function pointers in signatures `unsafe` ([#5380](https://github.com/rust-lang/libc/pull/5380))
+- Cygwin: Change `POSIX_SPAWN_*` flags to `c_short` ([#5572](https://github.com/rust-lang/libc/pull/5572))
+- Hermit: Make iovec fields public ([#5460](https://github.com/rust-lang/libc/pull/5460))
+- Improve the panic message for out-of-range fds in `FD_*` functions ([#5528](https://github.com/rust-lang/libc/pull/5528))
+- Musl riscv64: Fix the name of `__riscv_mc_q_ext_state.__reserved` and make it private ([#5533](https://github.com/rust-lang/libc/pull/5533))
+- Various: Make obsolete `stat` fields non-`pub` ([#5542](https://github.com/rust-lang/libc/pull/5542))
+- uClibc: No longer link to libutil ([#5165](https://github.com/rust-lang/libc/pull/5165))
+
+### Removed
+
+`libc` exposed quite a bit of API on all Apple platforms that is not actually available anywhere other than MacOS. This release removes a number of these cases.
+
+- **breaking** Apple: Disable `mach.h` API on Apple mobile OSs ([e6bfb187513c](https://github.com/rust-lang/libc/commit/e6bfb187513c665c94683b9738a855e982173c2f))
+- **breaking** Apple: Remove a large number of items from iOS, tvOS, watchOS, and visionOS that are only available on MacOS. ([#5158](https://github.com/rust-lang/libc/pull/5158))
+- **breaking** Apple: Remove the unsupported `exec*` and `fork` calls from tvOS and watchOS ([#5158](https://github.com/rust-lang/libc/pull/5158))
+
+Additionally, this release cleans up a lot of API that has been deprecated since at least libc 0.2.100, released 2021-08-20.
+
+- **breaking** Android, Linux: remove unsound `af_alg_iv` trait implementations. The have been deprecated for a long time because they allowed out-of-bounds reads via safe functions. ([444db4456f38](https://github.com/rust-lang/libc/commit/444db4456f3866519b7eacd35a8bb59484bb7bbf))
+- **breaking** Remove most items that have been deprecated since before 0.2.100 ([#5401](https://github.com/rust-lang/libc/pull/5401))
+
+Other removed items:
+
+- Dragonfly: Remove `INHERIT_ZERO` that does not exist upstream ([#5587](https://github.com/rust-lang/libc/pull/5587))
+- Musl riscv64: Remove GNU-gated `REG_*` definitions ([#5527](https://github.com/rust-lang/libc/pull/5527))
+- Musl riscv64: Remove non-esxistant `REG_NARGS` ([#5527](https://github.com/rust-lang/libc/pull/5527))
+
+A huge thank you to our GSoC student Adam Martinez ([@dybucc](https://github.com/dybucc)) who did a
+huge amount of the time64 work, as well as many of the platform fixes!
+
+
 ## [0.2.189](https://github.com/rust-lang/libc/compare/0.2.188...0.2.189) - 2026-07-21
 
 ### Added
@@ -23,7 +306,7 @@
 
 ### Changed
 
-- Restore `Send` and `Sync` for `DIR` ([35b062263401](https://github.com/rust-lang/libc/commit/35b062263401733cd89065c6a553640f2ba51ff1))
+- Restore `Send` and `Sync` for `DIR` ([ba6a6b56ae09](https://github.com/rust-lang/libc/commit/ba6a6b56ae09e0640a2b2e27f3f6abdb4b3d243f))
 
 These were removed in 0.2.187 because `libc` does not actually make `Send` and `Sync`
 guarantees about `DIR` (or other extern types), but this caused some crates to break.

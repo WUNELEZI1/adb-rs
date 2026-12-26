@@ -72,6 +72,9 @@ cfg_if! {
     } else if #[cfg(target_os = "haiku")] {
         mod haiku;
         pub(crate) use haiku::*;
+    } else if #[cfg(target_os = "helenos")] {
+        mod helenos;
+        pub(crate) use helenos::*;
     } else if #[cfg(target_os = "hermit")] {
         mod hermit_abi;
         // pub(crate) use hermit_abi::*;
@@ -102,6 +105,9 @@ cfg_if! {
     } else if #[cfg(target_os = "openbsd")] {
         mod openbsd;
         pub(crate) use openbsd::*;
+    } else if #[cfg(target_os = "qtee")] {
+        mod qtee;
+        pub(crate) use qtee::*;
     } else if #[cfg(target_os = "qurt")] {
         pub mod qurt;
     } else if #[cfg(target_os = "redox")] {
@@ -174,30 +180,51 @@ cfg_if! {
 cfg_if! {
     if #[cfg(target_os = "android")] {
         use bionic_libc::kernel_uapi::linux;
+        pub use linux::fs::*;
         pub use linux::types::*;
         pub use sys::socket::*;
     } else if #[cfg(target_os = "linux")] {
+        pub use asm::socket::*;
         pub use linux::can::bcm::*;
         pub use linux::can::error::*;
         pub use linux::can::j1939::*;
         pub use linux::can::netlink::*;
         pub use linux::can::raw::*;
+        pub use linux::capability::*;
+        pub use linux::fs::*;
+        pub use linux::fsverity::*;
         pub use linux::futex::*;
         pub use linux::if_addr::*;
         pub use linux::if_link::*;
         pub use linux::if_packet::*;
         pub use linux::keyctl::*;
         pub use linux::membarrier::*;
+        pub use linux::mmc::ioctl::*;
         pub use linux::mount::*;
         pub use linux::netlink::*;
         pub use linux::pidfd::*;
         pub use linux::sctp::*;
         pub use linux::tls::*;
         pub use linux::types::*;
+
         #[cfg(target_env = "gnu")]
-        pub use net::route::*;
+        pub use self::{
+            net::route::*,
+            signal::*,
+            sys::mount::*,
+            sys::socket::*,
+            sys::statvfs::*,
+        };
+        #[cfg(target_env = "uclibc")]
+        pub use self::{
+            socket::*,
+            sysdeps::linux::common::bits::siginfo::*,
+        };
     } else if #[cfg(target_vendor = "apple")] {
+        #[cfg(target_os = "macos")]
         pub use net::bpf::*;
+        pub use netinet::tcp::*;
+        #[cfg(target_os = "macos")]
         pub use netinet6::in6_var::*;
         pub use pthread_::introspection::*;
         pub use pthread_::pthread_spis::*;
@@ -213,6 +240,7 @@ cfg_if! {
         pub use net::if_::*;
         pub use sys::file::*;
         pub use sys::ipc::*;
+        pub use sys::mman::*;
         pub use sys::socket::*;
         pub use sys::statvfs::*;
         pub use sys::time::*;
@@ -221,22 +249,52 @@ cfg_if! {
         pub use utmp_::*;
         pub use utmpx_::*;
     } else if #[cfg(target_os = "openbsd")] {
+        pub use netinet::if_ether::*;
         pub use sys::ipc::*;
+        pub use sys::sched::*;
+        pub use sys::select::*;
+        pub use sys::sensors::*;
+        pub use sys::sysctl::*;
+        pub use uvm::uvmexp::*;
     } else if #[cfg(any(target_os = "nto", target_os = "qnx"))] {
         pub use net::bpf::*;
         pub use net::if_::*;
     } else if #[cfg(target_os = "freebsd")] {
         pub use net::dlt::*;
+        // FIXME(1.0,remove): these bindings should be left in a public submodule.
+        pub use net::if_mib::*;
+        pub use net::route::*;
         pub use netinet6::in6_var::*;
+        pub use sys::elf_common::*;
         pub use sys::file::*;
         pub use sys::ioccom::*;
         pub use sys::socket::*;
+    } else if #[cfg(target_os = "helenos")] {
+        pub use abi::errno::*;
+        pub use bits::*;
+        pub use dirent_mod::*;
+        pub use errno::*;
+        pub use fibril_synch::*;
+        pub use inet::dnsr::*;
+        pub use inet::tcp::*;
+        pub use stdlib::*;
+        pub use vfs::vfs::*;
+    } else if #[cfg(target_os = "qtee")] {
+        pub use qsee_error::*;
+        pub use qsee_fs::*;
+        pub use qsee_heap::*;
+        pub use qsee_log::*;
+        pub use qsee_prng::*;
+        pub use qsee_sfs::*;
+        pub use qsee_time::*;
+        pub use qsee_timer::*;
     }
 }
 
 // Per-env headers we export
 cfg_if! {
     if #[cfg(any(target_env = "musl", target_env = "ohos"))] {
+        pub use signal::*;
         pub use sys::socket::*;
     }
 }

@@ -42,6 +42,10 @@ curve25519-dalek = { version = "4", default-features = false, features = [
 ] }
 
 # Release build: optimize for size (matching fastboot-rs)
+# Cross-platform USB backend for Linux/macOS. Windows keeps the in-tree WinUSB backend.
+[target.'cfg(not(windows))'.dependencies]
+nusb = "0.2.10"
+
 [profile.release]
 opt-level = "s"
 lto = "fat"

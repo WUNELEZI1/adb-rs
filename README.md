@@ -1,13 +1,13 @@
 # adb-rs
 
-**A self-contained ADB client and server in pure Rust — no `adb.exe`, no DLLs, no async runtime.**
+**A self-contained ADB client and server in pure Rust — no `adb.exe`, no DLLs, no async runtime. Windows, Linux and macOS.**
 
 [![CI](https://github.com/WUNELEZI1/adb-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/WUNELEZI1/adb-rs/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64-blue.svg)](#requirements)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64%20%C2%B7%20Linux%20%C2%B7%20macOS-blue.svg)](#requirements)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#dependencies)
-[![Tests](https://img.shields.io/badge/tests-140%20passing-success.svg)](#testing)
+[![Tests](https://img.shields.io/badge/tests-143%20passing-success.svg)](#testing)
 
 **Languages:** English · [简体中文](README.zh-CN.md) · [Русский](README.ru.md)
 
@@ -34,7 +34,7 @@ verified frame by frame rather than "close enough":
 
 | Area | What you get |
 | --- | --- |
-| Transport | USB via WinUSB/`androidusb.sys` (self-declared FFI) and ADB over TCP |
+| Transport | USB: native WinUSB/`androidusb.sys` on Windows, `nusb` (usbfs/IOKit) on Linux/macOS; ADB over TCP |
 | Protocol | CNXN/AUTH/OPEN/WRTE/OKAY/CLSE/FAIL, host services, forward and reverse; `A_STLS` TLS 1.3 wireless-debugging transport with auto-reconnect |
 | File transfer | SYNC v1 and v2 (`sendrecv_v2`, `stat_v2`, LZ4 via `-z lz4`), recursive push/pull, symlinks, `--sync`, dry-run (`-n`), `-a` |
 | Shell | `shell_v2` with stdout/stderr separation and exit codes, PTY, stdin forwarding |
@@ -131,9 +131,13 @@ matrix matches, file hashes match, and `ls` output is byte-identical.
 
 ## Requirements
 
-- Windows 10/11, x86 or x64. USB requires the device's ADB interface bound to WinUSB (standard when
-  USB debugging is enabled).
-- No runtime DLLs beyond the Windows system libraries.
+- Windows 10/11 (x86/x64), Linux, or macOS.
+- Windows: the ADB interface must be bound to WinUSB (standard when USB debugging is enabled);
+  this is the native high-speed backend.
+- Linux: grant access to `/dev/bus/usb` (e.g. a udev rule `SUBSYSTEM=="usb", MODE="0660", GROUP="plugdev"`).
+  macOS: no extra permission setup for USB devices.
+- No runtime DLLs beyond the Windows system libraries on Windows; Linux/macOS builds use the
+  vendored pure-Rust `nusb` crate for USB.
 
 ## Building
 
@@ -153,17 +157,18 @@ cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 ### Dependencies
 
 Eight crates, all pure-Rust cryptography (`rsa`, `pkcs1`, `pkcs8`, `crypto-bigint`, `sha1`,
-`sha2`, `curve25519-dalek`, `rand`) — no C toolchain, no OpenSSL, no async runtime. HMAC-SHA256,
-HKDF-SHA256 and AES-128-GCM are implemented in-tree (`src/crypto`) on top of the `sha2` primitive.
-Everything else (CLI parser, error layer, logging, hex, FFI, channels, protocol, LZ4) lives here
-too.
+`sha2`, `curve25519-dalek`, `rand`) — no C toolchain, no OpenSSL, no async runtime. On Windows
+USB uses only the in-tree FFI; Linux/macOS additionally use the vendored pure-Rust `nusb` crate
+with its transitive dependencies. HMAC-SHA256, HKDF-SHA256 and AES-128-GCM are implemented
+in-tree (`src/crypto`) on top of the `sha2` primitive. Everything else (CLI parser, error layer,
+logging, hex, FFI, channels, protocol, LZ4) lives here too.
 
 ## Testing
 
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 140 tests (122 unit + 11 e2e + 7 features)
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 143 tests (125 unit + 11 e2e + 7 features)
 ```
 
 `tests/e2e.rs` drives the compiled binary against `scripts/fake-adbd.py`, a small Python stub
@@ -182,7 +187,7 @@ endpoints, mixed IN/OUT packet sizes, CDC-ACM serial rejection, AUTH known/first
 TCP control) against both adb-rs and official adb.
 
 CI (`.github/workflows/ci.yml`) runs Linux lint/unit/e2e (`check`), native Windows unit tests
-(`windows-test`), Windows x64/x86 builds, and a real Android emulator end-to-end job
+(`windows-test`), macOS tests (`macos-test`), Windows x64/x86 builds, and a real Android emulator end-to-end job
 (`emulator-e2e`) on API 21 and API 36: `scripts/emulator-e2e.sh` drives the emulator's adbd
 through `connect 127.0.0.1:<port>` with push/pull (v1/v2/LZ4), ls and shell assertions. Tagged
 releases are handled by `release.yml` and remain build-and-publish only.
@@ -196,7 +201,7 @@ releases are handled by `release.yml` and remain build-and-publish only.
 - `adb ls -l`'s `total` line is byte-derived; `st_blocks` is not available over SYNC v1.
 - `backup`/`restore` exist for command parity, but Android 12+ deprecated them and requires GUI
   confirmation (10 s timeout).
-- USB data transfer is exercised under Wine with a WinUSB/SetupAPI shim + virtual device (`scripts/vusb/`); a physical Windows host is still recommended before release because `WinUSB.sys`, real PnP events and firmware quirks are not simulated.
+- Windows USB uses the native WinUSB backend and is exercised under Wine with a WinUSB/SetupAPI shim + virtual device (`scripts/vusb/`); a physical Windows host is still recommended before release because `WinUSB.sys`, real PnP events and firmware quirks are not simulated. Linux/macOS USB uses `nusb`, compiled and type-checked for both targets in CI; real-device USB validation on those OSes is still recommended.
 - adb-rs and official adb both bind `127.0.0.1:5037`; run them one at a time.
 
 ## License

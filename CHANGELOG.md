@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Cross-platform USB transport: native WinUSB stays the Windows high-speed path; Linux and
+  macOS use the pure-Rust `nusb` backend (usbfs on Linux, IOKit on macOS).
 - `sendrecv_v2` dry-run push (`push -n` / `--dry-run`).
 - Push support for symbolic links, preserving link timestamps.
 - `track-app` command with protobuf decoding and `track-devices` protobuf output formats
@@ -17,6 +19,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 - Protobuf wire codec implemented in-tree with no additional dependencies.
+- `nusb` is vendored for non-Windows targets; Windows builds remain dependency-identical
+  and use only the in-tree WinAPI/WinUSB FFI.
 
 ### Fixed
 - ADB AUTH signature encoding now matches the device-side RSA/SHA-1 verification

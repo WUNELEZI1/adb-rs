@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/WUNELEZI1/adb-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/WUNELEZI1/adb-rs/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64-blue.svg)](#环境要求)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64%20%C2%B7%20Linux%20%C2%B7%20macOS-blue.svg)](#环境要求)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#依赖)
 
@@ -30,7 +30,7 @@
 
 | 领域 | 能力 |
 | --- | --- |
-| 传输 | WinUSB / `androidusb.sys`（自声明 FFI）USB，以及 TCP 上的 ADB |
+| 传输 | USB：Windows 原生 WinUSB / `androidusb.sys`，Linux/macOS 使用 `nusb`（usbfs/IOKit）；以及 TCP 上的 ADB |
 | 协议 | CNXN/AUTH/OPEN/WRTE/OKAY/CLSE/FAIL、host 服务、forward 与 reverse；`A_STLS` TLS 1.3 无线调试传输与自动重连 |
 | 文件传输 | SYNC v1/v2（`sendrecv_v2`、`stat_v2`、`-z lz4` 压缩）、递归 push/pull、符号链接、`--sync`、`-n` 干跑、`-a` |
 | Shell | `shell_v2`（stdout/stderr 分离 + 退出码）、PTY、stdin 转发 |
@@ -125,8 +125,10 @@ start-server / kill-server
 
 ## 环境要求
 
-- Windows 10/11，x86 或 x64。USB 需要设备的 ADB 接口绑定 WinUSB（开启 USB 调试后通常如此）。
-- 除 Windows 系统库外无运行时 DLL 依赖。
+- Windows 10/11（x86/x64）、Linux 或 macOS。
+- Windows：ADB 接口需绑定 WinUSB（开启 USB 调试后通常如此），保留原生高速通道。
+- Linux：需要 `/dev/bus/usb` 访问权限（例如 udev 规则 `SUBSYSTEM=="usb", MODE="0660", GROUP="plugdev"`）；macOS 无需额外 USB 权限配置。
+- Windows 除系统库外无运行时 DLL 依赖；Linux/macOS 通过 vendored 纯 Rust `nusb` 访问 USB。
 
 ## 构建
 
@@ -137,6 +139,9 @@ export RUSTUP_HOME=<workdir>/.rustup CARGO_HOME=<workdir>/.cargo
 # 正式发布（MSVC，无需 MinGW 工具链）
 cargo +nightly build --release --target x86_64-pc-windows-msvc --offline
 cargo +nightly build --release --target i686-pc-windows-msvc  --offline
+
+# Linux / macOS（nusb USB 后端）
+cargo +nightly build --release --offline
 
 # GNU 目标，仅用于在 Linux 下通过 wine 跑测试
 cargo +nightly build --release --target x86_64-pc-windows-gnu --offline
@@ -155,7 +160,7 @@ hex、FFI、通道、协议、LZ4）也都在本仓库内实现。
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 140 个用例（122 单测 + 11 端到端 + 7 新特性）
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 143 个用例（125 单测 + 11 端到端 + 7 新特性）
 ```
 
 `tests/e2e.rs` 用编译出的真实二进制驱动 `scripts/fake-adbd.py`——一个实现 CNXN、`sync:`（v1/v2、LZ4、ls_v2）
@@ -184,7 +189,7 @@ tag 触发的发布仍由 `release.yml` 负责，只做构建与发布。
   解压 675 MB/s，瓶颈仍在 USB 链路。
 - `adb ls -l` 的 `total` 行按字节折算；SYNC v1 不提供 `st_blocks`。
 - `backup`/`restore` 为命令对齐而保留，但 Android 12+ 已废弃且需要设备 GUI 确认（10 秒超时）。
-- USB 传输已在 Wine 下通过 WinUSB/SetupAPI 垫片 + 虚拟设备验证（`scripts/vusb/`）；发布前仍建议在实体 Windows 主机上用真机复核，因为 `WinUSB.sys`、真实 PnP 事件与固件差异未被模拟。
+- Windows USB 使用原生 WinUSB 后端，已在 Wine 下通过 WinUSB/SetupAPI 垫片 + 虚拟设备验证（`scripts/vusb/`）；发布前仍建议在实体 Windows 主机上用真机复核。Linux/macOS USB 使用 `nusb`，已在 CI 对两个目标做编译/类型检查，仍建议各自实机验证。
 - adb-rs 与官方 adb 都占用 `127.0.0.1:5037`，请交替运行。
 
 ## 许可证

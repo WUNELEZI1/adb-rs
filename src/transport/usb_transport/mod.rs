@@ -1,19 +1,15 @@
-//! USB transport: talks to an ADB device over WinUSB.
+//! USB transport: native WinUSB on Windows, `nusb` on Linux/macOS.
 //!
-//! Windows-only by design: the device interface is enumerated with SetupAPI and
-//! driven through WinUSB (`winusb.dll`) using our own FFI declarations in
-//! [`crate::winapi`] — no `libusb`, no `AdbWinApi.dll`, no third-party crate.
-//!
-//! Non-Windows builds get a compile-only stub (enumeration returns an empty
-//! list) so the pure protocol/i18n logic can still be unit-tested in CI.
-//! Windows is the only supported target.
+//! Windows keeps the hand-written SetupAPI + WinUSB (`winusb.dll`) path as the
+//! high-speed native backend (no `libusb`, no `AdbWinApi.dll`). Other platforms
+//! use nusb's pure-Rust usbfs/IOKit backend. Both feed the same ADB actor.
 
 #[cfg(not(windows))]
-mod stub;
+mod nusb_backend;
 #[cfg(windows)]
 mod win;
 
 #[cfg(not(windows))]
-pub use stub::{UsbDevice, connect_usb, enumerate_usb};
+pub use nusb_backend::{UsbDevice, connect_usb, enumerate_usb};
 #[cfg(windows)]
 pub use win::{UsbDevice, connect_usb, enumerate_usb};

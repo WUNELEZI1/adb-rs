@@ -530,6 +530,10 @@ s! {
         pub sigev_notify_attributes: *const crate::pthread_attr_t,
         __sigev_pad2: Padding<c_int>,
     }
+
+    pub struct icmp6_filter {
+        __icmp6_filt: [u32; 8],
+    }
 }
 
 s_no_extra_traits! {
@@ -879,6 +883,7 @@ pub const IP_PKTINFO: c_int = 0x1a;
 pub const IP_DONTFRAG: c_int = 0x1b;
 pub const IP_SEC_OPT: c_int = 0x22;
 
+pub const ICMP6_FILTER: c_int = 0x1;
 pub const IPV6_UNICAST_HOPS: c_int = 0x5;
 pub const IPV6_MULTICAST_IF: c_int = 0x6;
 pub const IPV6_MULTICAST_HOPS: c_int = 0x7;
@@ -2253,31 +2258,36 @@ f! {
     }
 
     pub unsafe fn FD_CLR(fd: c_int, set: *mut fd_set) -> () {
-        let bits = size_of_val(&(*set).fds_bits[0]) * 8;
         let fd = fd as usize;
-        (*set).fds_bits[fd / bits] &= !(1 << (fd % bits));
-        return;
+        let bits = size_of_val(&(*set).fds_bits[0]) * 8;
+        let Some(slot) = (*set).fds_bits.get_mut(fd / bits) else {
+            panic!("fd {fd} out of range: valid fds are 0..FD_SETSIZE (0..{FD_SETSIZE})");
+        };
+        *slot &= !(1 << (fd % bits));
     }
 
     pub unsafe fn FD_ISSET(fd: c_int, set: *const fd_set) -> bool {
-        let bits = size_of_val(&(*set).fds_bits[0]) * 8;
         let fd = fd as usize;
-        return ((*set).fds_bits[fd / bits] & (1 << (fd % bits))) != 0;
+        let bits = size_of_val(&(*set).fds_bits[0]) * 8;
+        let Some(slot) = (*set).fds_bits.get(fd / bits) else {
+            panic!("fd {fd} out of range: valid fds are 0..FD_SETSIZE (0..{FD_SETSIZE})");
+        };
+        (*slot & (1 << (fd % bits))) != 0
     }
 
     pub unsafe fn FD_SET(fd: c_int, set: *mut fd_set) -> () {
-        let bits = size_of_val(&(*set).fds_bits[0]) * 8;
         let fd = fd as usize;
-        (*set).fds_bits[fd / bits] |= 1 << (fd % bits);
-        return;
+        let bits = size_of_val(&(*set).fds_bits[0]) * 8;
+        let Some(slot) = (*set).fds_bits.get_mut(fd / bits) else {
+            panic!("fd {fd} out of range: valid fds are 0..FD_SETSIZE (0..{FD_SETSIZE})");
+        };
+        *slot |= 1 << (fd % bits);
     }
 
     pub unsafe fn FD_ZERO(set: *mut fd_set) -> () {
         (*set).fds_bits.fill(0);
     }
-}
 
-safe_f! {
     pub safe fn SIGRTMAX() -> c_int {
         unsafe { crate::sysconf(_SC_SIGRT_MAX) as c_int }
     }
@@ -2320,6 +2330,30 @@ safe_f! {
 
     pub const safe fn MR_GET_TYPE(flags: c_uint) -> c_uint {
         flags & 0x0000ffff
+    }
+
+    pub const safe fn ICMP6_FILTER_WILLPASS(typ: u8, filt: &icmp6_filter) -> bool {
+        (filt.__icmp6_filt[(typ >> 5) as usize] & (1 << (typ & 31))) != 0
+    }
+
+    pub const safe fn ICMP6_FILTER_WILLBLOCK(typ: u8, filt: &icmp6_filter) -> bool {
+        (filt.__icmp6_filt[(typ >> 5) as usize] & (1 << (typ & 31))) == 0
+    }
+
+    pub safe fn ICMP6_FILTER_SETPASSALL(filt: &mut icmp6_filter) -> () {
+        filt.__icmp6_filt.fill(u32::MAX)
+    }
+
+    pub safe fn ICMP6_FILTER_SETBLOCKALL(filt: &mut icmp6_filter) -> () {
+        filt.__icmp6_filt.fill(0)
+    }
+
+    pub safe fn ICMP6_FILTER_SETPASS(typ: u8, filt: &mut icmp6_filter) -> () {
+        filt.__icmp6_filt[(typ >> 5) as usize] |= 1 << (typ & 31);
+    }
+
+    pub safe fn ICMP6_FILTER_SETBLOCK(typ: u8, filt: &mut icmp6_filter) -> () {
+        filt.__icmp6_filt[(typ >> 5) as usize] &= !(1 << (typ & 31));
     }
 }
 

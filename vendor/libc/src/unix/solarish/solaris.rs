@@ -87,7 +87,7 @@ s_no_extra_traits! {
 
     pub union door_desc_t__d_data {
         pub d_desc: door_desc_t__d_data__d_desc,
-        d_resv: [c_int; 5], /* Check out /usr/include/sys/door.h */
+        d_resv: Padding<[c_int; 5]>, /* Check out /usr/include/sys/door.h */
     }
 
     pub struct door_desc_t {
@@ -157,6 +157,11 @@ pub const PRIV_USER: c_uint = PRIV_DEBUG
     | PRIV_TPD_UNSAFE
     | PRIV_TPD_KILLABLE
     | PRIV_PROC_TPD_RESET;
+
+pub const _CS_PATH: c_int = 65;
+
+// paths.h
+pub const _PATH_BSHELL: *const c_char = cstr!("/usr/bin/sh");
 
 extern "C" {
     // DIFF(main): changed to `*const *mut` in e77f551de9

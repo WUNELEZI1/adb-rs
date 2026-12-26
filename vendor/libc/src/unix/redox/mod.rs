@@ -28,15 +28,41 @@ pub type suseconds_t = c_int;
 pub type tcflag_t = u32;
 pub type time_t = c_longlong;
 pub type id_t = c_uint;
+pub type pid_t = c_int;
 pub type uid_t = c_int;
 pub type gid_t = c_int;
+pub type ucontext_t = ucontext;
+pub type stack_t = sigaltstack;
+pub type siginfo_t = siginfo;
+#[cfg(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "riscv64"
+))]
+pub type mcontext_t = mcontext;
+
+pub type Elf32_Addr = u32;
+pub type Elf32_Half = u16;
+pub type Elf32_Off = u32;
+pub type Elf32_Sword = i32;
+pub type Elf32_Sxword = i64;
+pub type Elf32_Word = u32;
+pub type Elf32_Xword = u64;
+
+pub type Elf64_Addr = u64;
+pub type Elf64_Half = u16;
+pub type Elf64_Off = u64;
+pub type Elf64_Sword = i32;
+pub type Elf64_Sxword = i64;
+pub type Elf64_Word = u32;
+pub type Elf64_Xword = u64;
 
 extern_ty! {
     pub type timezone;
 }
 
 s! {
-    #[repr(C)]
     pub struct utsname {
         pub sysname: [c_char; UTSLENGTH],
         pub nodename: [c_char; UTSLENGTH],
@@ -76,11 +102,62 @@ s! {
         pub ai_next: *mut crate::addrinfo,
     }
 
+    pub struct if_nameindex {
+        pub if_index: c_uint,
+        pub if_name: *mut c_char,
+    }
+
     pub struct Dl_info {
         pub dli_fname: *const c_char,
         pub dli_fbase: *mut c_void,
         pub dli_sname: *const c_char,
         pub dli_saddr: *mut c_void,
+    }
+
+    pub struct dl_phdr_info {
+        #[cfg(target_pointer_width = "64")]
+        pub dlpi_addr: Elf64_Addr,
+        #[cfg(target_pointer_width = "32")]
+        pub dlpi_addr: Elf32_Addr,
+
+        pub dlpi_name: *const c_char,
+
+        #[cfg(target_pointer_width = "64")]
+        pub dlpi_phdr: *const Elf64_Phdr,
+        #[cfg(target_pointer_width = "32")]
+        pub dlpi_phdr: *const Elf32_Phdr,
+
+        #[cfg(target_pointer_width = "64")]
+        pub dlpi_phnum: Elf64_Half,
+        #[cfg(target_pointer_width = "32")]
+        pub dlpi_phnum: Elf32_Half,
+
+        pub dlpi_adds: c_ulonglong,
+        pub dlpi_subs: c_ulonglong,
+        pub dlpi_tls_modid: size_t,
+        pub dlpi_tls_data: *mut c_void,
+    }
+
+    pub struct Elf32_Phdr {
+        pub p_type: Elf32_Word,
+        pub p_offset: Elf32_Off,
+        pub p_vaddr: Elf32_Addr,
+        pub p_paddr: Elf32_Addr,
+        pub p_filesz: Elf32_Word,
+        pub p_memsz: Elf32_Word,
+        pub p_flags: Elf32_Word,
+        pub p_align: Elf32_Word,
+    }
+
+    pub struct Elf64_Phdr {
+        pub p_type: Elf64_Word,
+        pub p_flags: Elf64_Word,
+        pub p_offset: Elf64_Off,
+        pub p_vaddr: Elf64_Addr,
+        pub p_paddr: Elf64_Addr,
+        pub p_filesz: Elf64_Xword,
+        pub p_memsz: Elf64_Xword,
+        pub p_align: Elf64_Xword,
     }
 
     pub struct epoll_event {
@@ -158,12 +235,21 @@ s! {
         pub sa_mask: crate::sigset_t,
     }
 
-    pub struct siginfo_t {
+    pub struct siginfo {
         pub si_signo: c_int,
         pub si_errno: c_int,
         pub si_code: c_int,
-        _pad: Padding<[c_int; 29]>,
-        _align: [usize; 0],
+        pub si_pid: pid_t,
+        pub si_uid: uid_t,
+        pub si_addr: *mut c_void,
+        pub si_status: c_int,
+        pub si_value: crate::sigval,
+    }
+
+    pub struct sigaltstack {
+        pub ss_sp: *mut c_void,
+        pub ss_flags: c_int,
+        pub ss_size: size_t,
     }
 
     pub struct sockaddr {
@@ -251,62 +337,152 @@ s! {
         pub gid: gid_t,
     }
 
-    #[cfg_attr(target_pointer_width = "32", repr(C, align(4)))]
-    #[cfg_attr(target_pointer_width = "64", repr(C, align(8)))]
+    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
     pub struct pthread_attr_t {
         bytes: [u8; _PTHREAD_ATTR_SIZE],
     }
-    #[repr(C)]
+
     #[repr(align(4))]
     pub struct pthread_barrier_t {
         bytes: [u8; _PTHREAD_BARRIER_SIZE],
     }
-    #[repr(C)]
+
     #[repr(align(4))]
     pub struct pthread_barrierattr_t {
         bytes: [u8; _PTHREAD_BARRIERATTR_SIZE],
     }
-    #[repr(C)]
+
     #[repr(align(4))]
     pub struct pthread_mutex_t {
         bytes: [u8; _PTHREAD_MUTEX_SIZE],
     }
-    #[repr(C)]
+
     #[repr(align(4))]
     pub struct pthread_rwlock_t {
         bytes: [u8; _PTHREAD_RWLOCK_SIZE],
     }
-    #[repr(C)]
+
     #[repr(align(4))]
     pub struct pthread_mutexattr_t {
         bytes: [u8; _PTHREAD_MUTEXATTR_SIZE],
     }
-    #[repr(C)]
+
     #[repr(align(1))]
     pub struct pthread_rwlockattr_t {
         bytes: [u8; _PTHREAD_RWLOCKATTR_SIZE],
     }
-    #[repr(C)]
+
     #[repr(align(4))]
     pub struct pthread_cond_t {
         bytes: [u8; _PTHREAD_COND_SIZE],
     }
-    #[repr(C)]
+
     #[repr(align(4))]
     pub struct pthread_condattr_t {
         bytes: [u8; _PTHREAD_CONDATTR_SIZE],
     }
-    #[repr(C)]
+
     #[repr(align(4))]
     pub struct pthread_once_t {
         bytes: [u8; _PTHREAD_ONCE_SIZE],
     }
-    #[repr(C)]
+
     #[repr(align(4))]
     pub struct pthread_spinlock_t {
         bytes: [u8; _PTHREAD_SPINLOCK_SIZE],
     }
+
+    pub struct ucontext {
+        #[cfg(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        ))]
+        _pad: [c_ulong; 1], // pad from 7*8 to 64
+
+        #[cfg(target_arch = "x86")]
+        _pad: [c_ulong; 3], // pad from 9*4 to 12*4
+
+        pub uc_link: *mut ucontext_t,
+        pub uc_stack: stack_t,
+        pub uc_sigmask: sigset_t,
+        _sival: c_ulong,
+        _sigcode: c_uint,
+        _signum: c_uint,
+        pub uc_mcontext: mcontext_t,
+    }
+
+    #[cfg(target_arch = "x86")]
+    pub struct mcontext {
+        _opaque: [c_uchar; 512],
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub struct mcontext {
+        pub ymm_upper: [[c_ulong; 2]; 16],
+        pub fxsave: [[c_ulong; 2]; 29],
+        pub r15: c_ulong, // fxsave "available" +0
+        pub r14: c_ulong, // available +8
+        pub r13: c_ulong, // available +16
+        pub r12: c_ulong, // available +24
+        pub rbp: c_ulong, // available +32
+        pub rbx: c_ulong, // available +40
+        pub r11: c_ulong, // outside fxsave, and so on
+        pub r10: c_ulong,
+        pub r9: c_ulong,
+        pub r8: c_ulong,
+        pub rax: c_ulong,
+        pub rcx: c_ulong,
+        pub rdx: c_ulong,
+        pub rsi: c_ulong,
+        pub rdi: c_ulong,
+        pub rflags: c_ulong,
+        pub rip: c_ulong,
+        pub rsp: c_ulong,
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub struct mcontext {
+        _opaque: [c_uchar; 272],
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub struct mcontext {
+        _opaque: [c_uchar; 520],
+    }
 }
+
+impl siginfo_t {
+    pub unsafe fn si_addr(&self) -> *mut c_void {
+        self.si_addr
+    }
+
+    pub unsafe fn si_code(&self) -> c_int {
+        self.si_code
+    }
+
+    pub unsafe fn si_errno(&self) -> c_int {
+        self.si_errno
+    }
+
+    pub unsafe fn si_pid(&self) -> crate::pid_t {
+        self.si_pid
+    }
+
+    pub unsafe fn si_uid(&self) -> uid_t {
+        self.si_uid
+    }
+
+    pub unsafe fn si_value(&self) -> crate::sigval {
+        self.si_value
+    }
+
+    pub unsafe fn si_status(&self) -> c_int {
+        self.si_status
+    }
+}
+
 const _PTHREAD_ATTR_SIZE: usize = 32;
 const _PTHREAD_RWLOCKATTR_SIZE: usize = 1;
 const _PTHREAD_RWLOCK_SIZE: usize = 4;
@@ -336,6 +512,8 @@ cfg_if! {
 /// Constants may change across releases. See the [usage guidelines](crate#usage-guidelines)
 /// for details.
 pub const PATH_MAX: c_int = 4096;
+pub const HOST_NAME_MAX: c_int = 255;
+pub const MB_LEN_MAX: c_int = 4;
 
 // fcntl.h
 pub const F_GETLK: c_int = 5;
@@ -544,6 +722,13 @@ pub const LC_MONETARY: c_int = 3;
 pub const LC_NUMERIC: c_int = 4;
 pub const LC_TIME: c_int = 5;
 pub const LC_ALL: c_int = 6;
+pub const LC_COLLATE_MASK: c_int = 0x1;
+pub const LC_CTYPE_MASK: c_int = 0x2;
+pub const LC_MESSAGES_MASK: c_int = 0x4;
+pub const LC_MONETARY_MASK: c_int = 0x8;
+pub const LC_NUMERIC_MASK: c_int = 0x10;
+pub const LC_TIME_MASK: c_int = 0x20;
+pub const LC_ALL_MASK: c_int = 0b111111;
 
 // netdb.h
 pub const AI_PASSIVE: c_int = 0x0001;
@@ -597,6 +782,12 @@ pub const IPPROTO_PUP: c_int = 12;
 pub const IPPROTO_IDP: c_int = 22;
 pub const IPPROTO_RAW: c_int = 255;
 pub const IPPROTO_MAX: c_int = 255;
+pub const INET_ADDRSTRLEN: usize = 16;
+pub const INET6_ADDRSTRLEN: usize = 46;
+pub const INADDR_UNSPEC_GROUP: u32 = 0xE000_0000;
+pub const INADDR_ALLHOSTS_GROUP: u32 = 0xE000_0001;
+pub const INADDR_ALLRTRS_GROUP: u32 = 0xE000_0002;
+pub const INADDR_MAX_LOCAL_GROUP: u32 = 0xE000_00FF;
 // }
 
 // netinet/tcp.h
@@ -626,6 +817,24 @@ pub const PTHREAD_MUTEX_RECURSIVE: c_int = 3;
 
 pub const PTHREAD_MUTEX_ROBUST: c_int = 0;
 pub const PTHREAD_MUTEX_STALLED: c_int = 1;
+
+pub const PTHREAD_BARRIER_SERIAL_THREAD: c_int = -1;
+pub const PTHREAD_CANCEL_ASYNCHRONOUS: c_int = 0;
+pub const PTHREAD_CANCEL_ENABLE: c_int = 1;
+pub const PTHREAD_CANCEL_DEFERRED: c_int = 2;
+pub const PTHREAD_CANCEL_DISABLE: c_int = 3;
+pub const PTHREAD_CANCELED: *mut c_void = (!0_usize) as *mut c_void;
+pub const PTHREAD_EXPLICIT_SCHED: c_int = 0;
+pub const PTHREAD_INHERIT_SCHED: c_int = 1;
+pub const PTHREAD_CREATE_DETACHED: c_int = 0;
+pub const PTHREAD_CREATE_JOINABLE: c_int = 1;
+pub const PTHREAD_PRIO_INHERIT: c_int = 0;
+pub const PTHREAD_PRIO_NONE: c_int = 0;
+pub const PTHREAD_PRIO_PROTECT: c_int = 0;
+pub const PTHREAD_PROCESS_SHARED: c_int = 0;
+pub const PTHREAD_PROCESS_PRIVATE: c_int = 1;
+pub const PTHREAD_SCOPE_PROCESS: c_int = 0;
+pub const PTHREAD_SCOPE_SYSTEM: c_int = 1;
 
 pub const PTHREAD_MUTEX_INITIALIZER: crate::pthread_mutex_t = crate::pthread_mutex_t {
     bytes: [0; _PTHREAD_MUTEX_SIZE],
@@ -675,6 +884,52 @@ pub const SIGPWR: c_int = 30;
 pub const SIGSYS: c_int = 31;
 pub const NSIG: c_int = 32;
 
+pub const SIGRTMIN: usize = 35;
+pub const SIGRTMAX: usize = 64;
+pub const MINSIGSTKSZ: usize = 2048;
+pub const SIGSTKSZ: usize = 8096;
+
+pub const SI_QUEUE: c_int = -1;
+pub const SI_USER: c_int = 0;
+pub const SI_TIMER: c_int = 1;
+pub const SI_ASYNCIO: c_int = 2;
+pub const SI_MESGQ: c_int = 3;
+
+pub const ILL_ILLOPC: c_int = 1;
+pub const ILL_ILLOPN: c_int = 2;
+pub const ILL_ILLADR: c_int = 3;
+pub const ILL_ILLTRP: c_int = 4;
+pub const ILL_PRVOPC: c_int = 5;
+pub const ILL_PRVREG: c_int = 6;
+pub const ILL_COPROC: c_int = 7;
+pub const ILL_BADSTK: c_int = 8;
+
+pub const FPE_INTDIV: c_int = 1;
+pub const FPE_INTOVF: c_int = 2;
+pub const FPE_FLTDIV: c_int = 3;
+pub const FPE_FLTOVF: c_int = 4;
+pub const FPE_FLTUND: c_int = 5;
+pub const FPE_FLTRES: c_int = 6;
+pub const FPE_FLTINV: c_int = 7;
+pub const FPE_FLTSUB: c_int = 8;
+
+pub const SEGV_MAPERR: c_int = 1;
+pub const SEGV_ACCERR: c_int = 2;
+
+pub const BUS_ADRALN: c_int = 1;
+pub const BUS_ADRERR: c_int = 2;
+pub const BUS_OBJERR: c_int = 3;
+
+pub const TRAP_BRKPT: c_int = 1;
+pub const TRAP_TRACE: c_int = 2;
+
+pub const CLD_EXITED: c_int = 1;
+pub const CLD_KILLED: c_int = 2;
+pub const CLD_DUMPED: c_int = 3;
+pub const CLD_TRAPPED: c_int = 4;
+pub const CLD_STOPPED: c_int = 5;
+pub const CLD_CONTINUED: c_int = 6;
+
 pub const SA_NOCLDWAIT: c_int = 0x0000_0002;
 pub const SA_RESTORER: c_int = 0x0000_0004; // FIXME(redox): remove after relibc removes it
 pub const SA_SIGINFO: c_int = 0x0200_0000;
@@ -684,11 +939,18 @@ pub const SA_NODEFER: c_int = 0x1000_0000;
 pub const SA_RESETHAND: c_int = 0x2000_0000;
 pub const SA_NOCLDSTOP: c_int = 0x4000_0000;
 
+pub const SS_ONSTACK: c_int = 0x00000001;
+pub const SS_DISABLE: c_int = 0x00000002;
+
 // sys/file.h
 pub const LOCK_SH: c_int = 1;
 pub const LOCK_EX: c_int = 2;
 pub const LOCK_NB: c_int = 4;
 pub const LOCK_UN: c_int = 8;
+
+pub const L_SET: c_int = 0;
+pub const L_INCR: c_int = 1;
+pub const L_XTND: c_int = 2;
 
 // sys/epoll.h
 pub const EPOLL_CLOEXEC: c_int = 0x0100_0000;
@@ -725,6 +987,9 @@ pub const S_IRWXU: c_int = 0o0700;
 pub const S_IRUSR: c_int = 0o0400;
 pub const S_IWUSR: c_int = 0o0200;
 pub const S_IXUSR: c_int = 0o0100;
+pub const S_IREAD: mode_t = S_IRUSR;
+pub const S_IWRITE: mode_t = S_IWUSR;
+pub const S_IEXEC: mode_t = S_IXUSR;
 pub const S_IRWXG: c_int = 0o0070;
 pub const S_IRGRP: c_int = 0o0040;
 pub const S_IWGRP: c_int = 0o0020;
@@ -739,6 +1004,8 @@ pub const UTIME_OMIT: c_long = u32_cast_long(0xfffffffe);
 // stdlib.h
 pub const EXIT_SUCCESS: c_int = 0;
 pub const EXIT_FAILURE: c_int = 1;
+pub const RAND_MAX: c_int = 2_147_483_647;
+pub const MB_CUR_MAX: c_int = 4;
 
 // sys/ioctl.h
 // FIXME(redox): relibc {
@@ -748,12 +1015,22 @@ pub const FIOCLEX: c_ulong = 0x5451;
 // }
 pub const TCGETS: c_ulong = 0x5401;
 pub const TCSETS: c_ulong = 0x5402;
+pub const TCSETSW: c_ulong = 0x5403;
+pub const TCSETSF: c_ulong = 0x5404;
+pub const TCSBRK: c_ulong = 0x5409;
+pub const TCXONC: c_ulong = 0x540A;
 pub const TCFLSH: c_ulong = 0x540B;
 pub const TIOCSCTTY: c_ulong = 0x540E;
 pub const TIOCGPGRP: c_ulong = 0x540F;
 pub const TIOCSPGRP: c_ulong = 0x5410;
 pub const TIOCGWINSZ: c_ulong = 0x5413;
 pub const TIOCSWINSZ: c_ulong = 0x5414;
+pub const TIOCNOTTY: c_ulong = 0x5422;
+pub const TIOCGSID: c_ulong = 0x5429;
+pub const TIOCSPTLCK: c_ulong = 0x4004_5431;
+pub const TIOCGPTLCK: c_ulong = 0x8004_5439;
+pub const TIOCGPTN: c_ulong = 0x8004_5430;
+pub const SIOCATMARK: c_ulong = 0x8905;
 
 // sys/mman.h
 pub const PROT_NONE: c_int = 0x0000;
@@ -766,6 +1043,8 @@ pub const MADV_RANDOM: c_int = 1;
 pub const MADV_SEQUENTIAL: c_int = 2;
 pub const MADV_WILLNEED: c_int = 3;
 pub const MADV_DONTNEED: c_int = 4;
+pub const MADV_DONTDUMP: c_int = 5;
+pub const MADV_DODUMP: c_int = 6;
 
 pub const MAP_SHARED: c_int = 0x0001;
 pub const MAP_PRIVATE: c_int = 0x0002;
@@ -773,10 +1052,29 @@ pub const MAP_ANON: c_int = 0x0020;
 pub const MAP_ANONYMOUS: c_int = MAP_ANON;
 pub const MAP_FIXED: c_int = 0x0004;
 pub const MAP_FAILED: *mut c_void = !0 as _;
+pub const MAP_STACK: c_int = 0x20000;
+pub const MAP_FIXED_NOREPLACE: c_int = 0x000C;
+pub const MAP_POPULATE: c_int = 0x0001F;
+pub const MAP_HUGETLB: c_int = 0x2E;
 
 pub const MS_ASYNC: c_int = 0x0001;
 pub const MS_INVALIDATE: c_int = 0x0002;
 pub const MS_SYNC: c_int = 0x0004;
+
+pub const MCL_CURRENT: c_int = 1;
+pub const MCL_FUTURE: c_int = 2;
+
+pub const MREMAP_MAYMOVE: c_int = 1;
+
+pub const POSIX_MADV_NORMAL: c_int = 0;
+pub const POSIX_MADV_RANDOM: c_int = 1;
+pub const POSIX_MADV_SEQUENTIAL: c_int = 2;
+pub const POSIX_MADV_WILLNEED: c_int = 3;
+pub const POSIX_MADV_DONTNEED: c_int = 4;
+
+// sys/random.h
+pub const GRND_NONBLOCK: c_uint = 1;
+pub const GRND_RANDOM: c_uint = 2;
 
 // sys/resource.h
 pub const RLIM_INFINITY: rlim_t = !0;
@@ -797,7 +1095,10 @@ pub const RLIMIT_SIGPENDING: c_int = 11;
 pub const RLIMIT_MSGQUEUE: c_int = 12;
 pub const RLIMIT_NICE: c_int = 13;
 pub const RLIMIT_RTPRIO: c_int = 14;
-pub const RLIMIT_NLIMITS: c_int = 15;
+pub const RLIMIT_RTTIME: c_int = 15;
+/// Constants may change across releases. See the [usage guidelines](crate#usage-guidelines)
+/// for details.
+pub const RLIMIT_NLIMITS: c_int = 16;
 
 pub const RUSAGE_SELF: c_int = 0;
 pub const RUSAGE_CHILDREN: c_int = -1;
@@ -811,11 +1112,14 @@ pub const FD_SETSIZE: usize = 1024;
 pub const AF_INET: c_int = 2;
 pub const AF_INET6: c_int = 10;
 pub const AF_UNIX: c_int = 1;
+pub const AF_LOCAL: c_int = AF_UNIX;
 pub const AF_UNSPEC: c_int = 0;
 pub const PF_INET: c_int = 2;
 pub const PF_INET6: c_int = 10;
 pub const PF_UNIX: c_int = 1;
+pub const PF_LOCAL: c_int = PF_UNIX;
 pub const PF_UNSPEC: c_int = 0;
+pub const MSG_CMSG_CLOEXEC: c_int = 0x40000000;
 pub const MSG_CTRUNC: c_int = 8;
 pub const MSG_DONTROUTE: c_int = 4;
 pub const MSG_EOR: c_int = 128;
@@ -824,7 +1128,9 @@ pub const MSG_PEEK: c_int = 2;
 pub const MSG_TRUNC: c_int = 32;
 pub const MSG_DONTWAIT: c_int = 64;
 pub const MSG_WAITALL: c_int = 256;
+pub const MSG_NOSIGNAL: c_int = 0x4000;
 pub const SCM_RIGHTS: c_int = 1;
+pub const SCM_CREDENTIALS: c_int = 2;
 pub const SHUT_RD: c_int = 0;
 pub const SHUT_WR: c_int = 1;
 pub const SHUT_RDWR: c_int = 2;
@@ -858,11 +1164,16 @@ pub const SO_DOMAIN: c_int = 39;
 pub const SOCK_STREAM: c_int = 1;
 pub const SOCK_DGRAM: c_int = 2;
 pub const SOCK_RAW: c_int = 3;
+pub const SOCK_RDM: c_int = 4;
 pub const SOCK_NONBLOCK: c_int = 0o4_000;
 pub const SOCK_CLOEXEC: c_int = 0o2_000_000;
 pub const SOCK_SEQPACKET: c_int = 5;
 pub const SOL_SOCKET: c_int = 1;
 pub const SOMAXCONN: c_int = 128;
+pub const IP_ADD_SOURCE_MEMBERSHIP: c_int = 70;
+pub const IP_DROP_SOURCE_MEMBERSHIP: c_int = 71;
+pub const MCAST_JOIN_SOURCE_GROUP: c_int = 46;
+pub const MCAST_LEAVE_SOURCE_GROUP: c_int = 47;
 
 // sys/termios.h
 pub const VEOF: usize = 0;
@@ -872,7 +1183,7 @@ pub const VERASE: usize = 3;
 pub const VWERASE: usize = 4;
 pub const VKILL: usize = 5;
 pub const VREPRINT: usize = 6;
-pub const VSWTC: usize = 7;
+pub const VSWTCH: usize = 7;
 pub const VINTR: usize = 8;
 pub const VQUIT: usize = 9;
 pub const VSUSP: usize = 10;
@@ -895,6 +1206,7 @@ pub const IGNCR: crate::tcflag_t = 0o000_200;
 pub const ICRNL: crate::tcflag_t = 0o000_400;
 pub const IXON: crate::tcflag_t = 0o001_000;
 pub const IXOFF: crate::tcflag_t = 0o002_000;
+pub const IXANY: crate::tcflag_t = 0o004_000;
 
 pub const OPOST: crate::tcflag_t = 0o000_001;
 pub const ONLCR: crate::tcflag_t = 0o000_002;
@@ -902,8 +1214,8 @@ pub const OLCUC: crate::tcflag_t = 0o000_004;
 pub const OCRNL: crate::tcflag_t = 0o000_010;
 pub const ONOCR: crate::tcflag_t = 0o000_020;
 pub const ONLRET: crate::tcflag_t = 0o000_040;
-pub const OFILL: crate::tcflag_t = 0o0000_100;
-pub const OFDEL: crate::tcflag_t = 0o0000_200;
+pub const OFILL: crate::tcflag_t = 0o0_000_100;
+pub const OFDEL: crate::tcflag_t = 0o0_000_200;
 
 pub const B0: speed_t = 0o000_000;
 pub const B50: speed_t = 0o000_001;
@@ -1006,27 +1318,48 @@ pub const _SC_OPEN_MAX: c_int = 4;
 pub const _SC_STREAM_MAX: c_int = 5;
 pub const _SC_TZNAME_MAX: c_int = 6;
 // ...
+pub const _SC_REALTIME_SIGNALS: c_int = 9;
+// ...
+pub const _SC_TIMERS: c_int = 11;
+// ...
+pub const _SC_SEMAPHORES: c_int = 21;
+pub const _SC_SHARED_MEMORY_OBJECTS: c_int = 22;
+// ...
 pub const _SC_VERSION: c_int = 29;
 pub const _SC_PAGESIZE: c_int = 30;
 pub const _SC_PAGE_SIZE: c_int = 30;
 // ...
+pub const _SC_SIGQUEUE_MAX: c_int = 34;
+// ...
 pub const _SC_RE_DUP_MAX: c_int = 44;
-
-pub const _SC_NPROCESSORS_CONF: c_int = 57;
-pub const _SC_NPROCESSORS_ONLN: c_int = 58;
-
+// ...
+pub const _SC_THREADS: c_int = 67;
 // ...
 pub const _SC_GETGR_R_SIZE_MAX: c_int = 69;
 pub const _SC_GETPW_R_SIZE_MAX: c_int = 70;
 pub const _SC_LOGIN_NAME_MAX: c_int = 71;
 pub const _SC_TTY_NAME_MAX: c_int = 72;
 // ...
+pub const _SC_THREAD_ATTR_STACKADDR: c_int = 77;
+pub const _SC_THREAD_ATTR_STACKSIZE: c_int = 78;
+// ...
+pub const _SC_NPROCESSORS_CONF: c_int = 83;
+pub const _SC_NPROCESSORS_ONLN: c_int = 84;
+pub const _SC_PHYS_PAGES: c_int = 85;
+pub const _SC_AVPHYS_PAGES: c_int = 86;
+// ...
+pub const _SC_BARRIERS: c_int = 133;
+// ...
+pub const _SC_MONOTONIC_CLOCK: c_int = 149;
+// ...
+pub const _SC_SHELL: c_int = 157;
+// ...
+pub const _SC_TIMEOUTS: c_int = 164;
+// ...
 pub const _SC_SYMLOOP_MAX: c_int = 173;
 // ...
 pub const _SC_HOST_NAME_MAX: c_int = 180;
 // ...
-pub const _SC_SIGQUEUE_MAX: c_int = 190;
-pub const _SC_REALTIME_SIGNALS: c_int = 191;
 // } POSIX.1
 
 // confstr
@@ -1074,12 +1407,29 @@ pub const X_OK: c_int = 1;
 
 // stdio.h
 pub const BUFSIZ: c_uint = 1024;
+pub const FILENAME_MAX: c_int = 4096;
 pub const _IOFBF: c_int = 0;
 pub const _IOLBF: c_int = 1;
 pub const _IONBF: c_int = 2;
 pub const SEEK_SET: c_int = 0;
 pub const SEEK_CUR: c_int = 1;
 pub const SEEK_END: c_int = 2;
+
+pub const EOF: c_int = -1;
+pub const UNGET: c_int = 8;
+pub const F_PERM: c_int = 1;
+pub const F_NORD: c_int = 4;
+pub const F_NOWR: c_int = 8;
+pub const F_EOF: c_int = 16;
+pub const F_ERR: c_int = 32;
+pub const F_SVB: c_int = 64;
+pub const F_APP: c_int = 128;
+pub const F_BADJ: c_int = 256;
+pub const L_ctermid: usize = 9;
+pub const L_tmpnam: c_int = 7;
+pub const TMP_MAX: c_int = 2_147_483_647;
+
+pub const P_tmpdir: *const c_char = cstr!("/tmp");
 
 pub const _PC_LINK_MAX: c_int = 0;
 pub const _PC_MAX_CANON: c_int = 1;
@@ -1109,6 +1459,9 @@ pub const PRIO_USER: c_int = 2;
 
 pub const RENAME_NOREPLACE: c_uint = 1;
 
+// include/paths.h from relibc
+pub const _PATH_BSHELL: *const c_char = cstr!("/bin/sh");
+
 f! {
     //sys/socket.h
     pub const unsafe fn CMSG_ALIGN(len: size_t) -> size_t {
@@ -1125,29 +1478,34 @@ f! {
     pub unsafe fn FD_CLR(fd: c_int, set: *mut fd_set) -> () {
         let fd = fd as usize;
         let size = size_of_val(&(*set).fds_bits[0]) * 8;
-        (*set).fds_bits[fd / size] &= !(1 << (fd % size));
-        return;
+        let Some(slot) = (*set).fds_bits.get_mut(fd / size) else {
+            panic!("fd {fd} out of range: valid fds are 0..FD_SETSIZE (0..{FD_SETSIZE})");
+        };
+        *slot &= !(1 << (fd % size));
     }
 
     pub unsafe fn FD_ISSET(fd: c_int, set: *const fd_set) -> bool {
         let fd = fd as usize;
         let size = size_of_val(&(*set).fds_bits[0]) * 8;
-        return ((*set).fds_bits[fd / size] & (1 << (fd % size))) != 0;
+        let Some(slot) = (*set).fds_bits.get(fd / size) else {
+            panic!("fd {fd} out of range: valid fds are 0..FD_SETSIZE (0..{FD_SETSIZE})");
+        };
+        (*slot & (1 << (fd % size))) != 0
     }
 
     pub unsafe fn FD_SET(fd: c_int, set: *mut fd_set) -> () {
         let fd = fd as usize;
         let size = size_of_val(&(*set).fds_bits[0]) * 8;
-        (*set).fds_bits[fd / size] |= 1 << (fd % size);
-        return;
+        let Some(slot) = (*set).fds_bits.get_mut(fd / size) else {
+            panic!("fd {fd} out of range: valid fds are 0..FD_SETSIZE (0..{FD_SETSIZE})");
+        };
+        *slot |= 1 << (fd % size);
     }
 
     pub unsafe fn FD_ZERO(set: *mut fd_set) -> () {
         (*set).fds_bits.fill(0);
     }
-}
 
-safe_f! {
     pub const safe fn WIFSTOPPED(status: c_int) -> bool {
         (status & 0xff) == 0x7f
     }
@@ -1259,8 +1617,24 @@ extern "C" {
         ngroups: *mut c_int,
     ) -> c_int;
 
+    // link.h
+    pub fn dl_iterate_phdr(
+        callback: Option<
+            unsafe extern "C" fn(
+                info: *mut crate::dl_phdr_info,
+                size: size_t,
+                data: *mut c_void,
+            ) -> c_int,
+        >,
+        data: *mut c_void,
+    ) -> c_int;
+
     // malloc.h
     pub fn memalign(align: size_t, size: size_t) -> *mut c_void;
+
+    // net/if.h
+    pub fn if_nameindex() -> *const if_nameindex;
+    pub fn if_freenameindex(ptr: *mut if_nameindex);
 
     // netdb.h
     pub fn getnameinfo(
@@ -1343,6 +1717,7 @@ extern "C" {
         timeout: *const crate::timespec,
     ) -> c_int;
     pub fn sigwait(set: *const sigset_t, sig: *mut c_int) -> c_int;
+    pub fn sigaltstack(ss: *const stack_t, oss: *mut stack_t) -> c_int;
 
     // stdlib.h
     pub fn getsubopt(
@@ -1388,6 +1763,9 @@ extern "C" {
     pub fn mprotect(addr: *mut c_void, len: size_t, prot: c_int) -> c_int;
     pub fn shm_open(name: *const c_char, oflag: c_int, mode: mode_t) -> c_int;
     pub fn shm_unlink(name: *const c_char) -> c_int;
+
+    // sys/random.h
+    pub fn getrandom(buf: *mut c_void, buflen: size_t, flags: c_uint) -> ssize_t;
 
     // sys/resource.h
     pub fn getpriority(which: c_int, who: crate::id_t) -> c_int;
@@ -1438,6 +1816,7 @@ extern "C" {
     pub fn gettimeofday(tp: *mut crate::timeval, tz: *mut crate::timezone) -> c_int;
     pub fn clock_getres(clk_id: crate::clockid_t, tp: *mut crate::timespec) -> c_int;
     pub fn clock_gettime(clk_id: crate::clockid_t, tp: *mut crate::timespec) -> c_int;
+    pub fn clock_settime(clk_id: crate::clockid_t, tp: *const crate::timespec) -> c_int;
     pub fn strftime(
         s: *mut c_char,
         max: size_t,

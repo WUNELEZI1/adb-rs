@@ -86,6 +86,27 @@ jobs:
           emulator-options: -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
           script: bash scripts/emulator-e2e.sh
 
+  macos-test:
+    name: test (macOS, nusb backend)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        run: git clone --depth 1 "https://github.com/${{ github.repository }}.git" .
+
+      - name: Install nightly toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt, clippy
+
+      - name: Format
+        run: cargo +nightly fmt --all -- --check
+
+      - name: Clippy (macOS)
+        run: cargo +nightly clippy --all-targets --offline -- -D warnings
+
+      - name: Tests (macOS)
+        run: cargo +nightly test --offline
+
   windows-build:
     name: build (Windows x64 + x86)
     runs-on: windows-latest

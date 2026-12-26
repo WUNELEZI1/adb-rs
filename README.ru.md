@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/WUNELEZI1/adb-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/WUNELEZI1/adb-rs/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64-blue.svg)](#требования)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64%20%C2%B7%20Linux%20%C2%B7%20macOS-blue.svg)](#требования)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#зависимости)
 
@@ -34,7 +34,7 @@
 
 | Область | Что реализовано |
 | --- | --- |
-| Транспорт | USB через WinUSB/`androidusb.sys` (собственные FFI-объявления) и ADB поверх TCP |
+| Транспорт | USB: нативный WinUSB/`androidusb.sys` в Windows, `nusb` (usbfs/IOKit) в Linux/macOS; ADB поверх TCP |
 | Протокол | CNXN/AUTH/OPEN/WRTE/OKAY/CLSE/FAIL, host-сервисы, forward и reverse |
 | Передача файлов | SYNC v1 и v2 (`sendrecv_v2`, `stat_v2`, сжатие `-z lz4`), рекурсивные push/pull, `--sync`, `-a` |
 | Shell | `shell_v2` с разделением stdout/stderr и кодами возврата, PTY, передача stdin |
@@ -131,9 +131,10 @@ start-server / kill-server
 
 ## Требования
 
-- Windows 10/11, x86 или x64. Для USB интерфейс ADB устройства должен быть привязан к WinUSB
-  (обычная ситуация при включённой отладке по USB).
-- Никаких DLL, кроме системных библиотек Windows.
+- Windows 10/11 (x86/x64), Linux или macOS.
+- Windows: интерфейс ADB должен быть привязан к WinUSB (обычно так при включённой отладке по USB) — это нативный быстрый путь.
+- Linux: нужен доступ к `/dev/bus/usb` (например, udev-правило `SUBSYSTEM=="usb", MODE="0660", GROUP="plugdev"`). macOS: дополнительных прав для USB не требуется.
+- В Windows нет DLL кроме системных; в Linux/macOS USB работает через vendored `nusb` на чистом Rust.
 
 ## Сборка
 
@@ -144,6 +145,9 @@ export RUSTUP_HOME=<workdir>/.rustup CARGO_HOME=<workdir>/.cargo
 # Релизные цели (MSVC; MinGW не нужен)
 cargo +nightly build --release --target x86_64-pc-windows-msvc --offline
 cargo +nightly build --release --target i686-pc-windows-msvc  --offline
+
+# Linux / macOS (USB через nusb)
+cargo +nightly build --release --offline
 
 # Цели GNU только для запуска тестов под wine из Linux
 cargo +nightly build --release --target x86_64-pc-windows-gnu --offline
@@ -163,7 +167,7 @@ cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 123 теста (112 юнит + 11 e2e)
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 143 теста (125 юнит + 11 e2e + 7 features)
 ```
 
 `tests/e2e.rs` запускает собранный бинарник против `scripts/fake-adbd.py` — небольшого
@@ -196,8 +200,7 @@ CI (`.github/workflows/ci.yml`) выполняет: Linux fmt/clippy/тесты/
 - Строка `total` в `adb ls -l` вычисляется по байтам; `st_blocks` недоступен через SYNC v1.
 - `backup`/`restore` сохранены для совместимости команд, но в Android 12+ они устарели и
   требуют подтверждения на экране устройства (тайм-аут 10 с).
-- Реальная передача по USB требует настоящего Windows-хоста; Wine покрывает перечисление
-  и полный путь через TCP.
+- В Windows USB использует нативный WinUSB и проверен под Wine через WinUSB/SetupAPI-шим и виртуальное устройство (`scripts/vusb/`); перед релизом всё ещё рекомендуется проверка на реальном Windows. В Linux/macOS USB использует `nusb`, сборка/типизация проверяются в CI для обеих целей; реальную проверку на устройствах также стоит повторить.
 - adb-rs и официальный adb занимают `127.0.0.1:5037`; запускайте их по очереди.
 
 ## Лицензия
