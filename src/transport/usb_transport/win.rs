@@ -72,12 +72,30 @@ struct WinUsbHandle {
     winusb: WINUSB_INTERFACE_HANDLE,
     bulk_in: u8,
     bulk_out: u8,
+    /// Set once either pump detects a dead device; the other pump exits promptly.
+    alive: std::sync::atomic::AtomicBool,
 }
 
 // The handle pair is used from the reader and writer threads; WinUSB
 // operations are thread-safe for distinct pipes.
 unsafe impl Send for WinUsbHandle {}
 unsafe impl Sync for WinUsbHandle {}
+
+impl WinUsbHandle {
+    fn is_alive(&self) -> bool {
+        self.alive.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Mark the transport dead and abort both pipes so the sibling pump cannot hang.
+    fn mark_dead(&self) {
+        self.alive
+            .store(false, std::sync::atomic::Ordering::Release);
+        unsafe {
+            WinUsb_AbortPipe(self.winusb, self.bulk_in);
+            WinUsb_AbortPipe(self.winusb, self.bulk_out);
+        }
+    }
+}
 
 impl Drop for WinUsbHandle {
     fn drop(&mut self) {

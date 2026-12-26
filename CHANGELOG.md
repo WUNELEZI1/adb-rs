@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 - TCP devices that disconnect are reported as `offline` and reconnected automatically.
 - USB bulk-OUT chunking and ZLP handling now use the OUT endpoint's maximum packet size.
 - Improved SYNC `STAT`/`STA2` error handling and CNXN max-payload advertisement.
+- WinUSB bulk-IN/OUT transfers now have bounded timeouts and abort the sibling pipe on
+  failure so a dead link cannot leave a reader/writer thread wedged.
+- Added malformed/truncated protobuf decoding regression tests.
 
 ## [0.1.1] - 2026-12-12
 

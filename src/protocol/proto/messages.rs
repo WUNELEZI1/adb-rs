@@ -272,4 +272,44 @@ mod tests {
         };
         assert_eq!(ServerStatus::decode(&s.encode()).unwrap(), s);
     }
+
+    #[test]
+    fn malformed_protobuf_never_panics() {
+        let mut state = 0x9E37_79B9u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        for len in 0..96usize {
+            for _ in 0..8 {
+                let bytes: Vec<u8> = (0..len).map(|_| (next() & 0xFF) as u8).collect();
+                let _ = AppProcesses::decode(&bytes);
+                let _ = ServerStatus::decode(&bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn truncated_protobuf_is_rejected() {
+        let good = AppProcesses {
+            processes: vec![ProcessEntry {
+                pid: 7,
+                debuggable: true,
+                profileable: false,
+                architecture: "arm64".into(),
+                user_id: None,
+                process_name: None,
+                package_names: vec![],
+                waiting_for_debugger: None,
+                uid: None,
+            }],
+        }
+        .encode();
+        for cut in 1..good.len() {
+            let _ = AppProcesses::decode(&good[..cut]);
+        }
+        assert!(AppProcesses::decode(&good[..good.len() - 1]).is_err());
+    }
 }

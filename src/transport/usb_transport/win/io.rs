@@ -26,15 +26,23 @@ pub fn connect_usb(dev: &UsbDevice, auth: Arc<AuthKey>) -> Result<(DeviceConnect
             unsafe { CloseHandle(device) };
             bail!("WinUsb_Initialize failed (error {err})");
         }
-        // Bound every read so the reader thread stays responsive to drop.
-        let timeout = READ_TIMEOUT_MS;
+        // Bound reads and writes so neither pump can block forever on a dead link.
+        let read_timeout = READ_TIMEOUT_MS;
+        let write_timeout = WRITE_TIMEOUT_MS;
         unsafe {
             WinUsb_SetPipePolicy(
                 winusb,
                 bulk_in,
                 PIPE_TRANSFER_TIMEOUT,
                 std::mem::size_of::<u32>() as u32,
-                &timeout as *const u32 as *const core::ffi::c_void,
+                &read_timeout as *const u32 as *const core::ffi::c_void,
+            );
+            WinUsb_SetPipePolicy(
+                winusb,
+                bulk_out,
+                PIPE_TRANSFER_TIMEOUT,
+                std::mem::size_of::<u32>() as u32,
+                &write_timeout as *const u32 as *const core::ffi::c_void,
             );
         }
         Ok(Arc::new(WinUsbHandle {
@@ -42,6 +50,7 @@ pub fn connect_usb(dev: &UsbDevice, auth: Arc<AuthKey>) -> Result<(DeviceConnect
             winusb,
             bulk_in,
             bulk_out,
+            alive: std::sync::atomic::AtomicBool::new(true),
         }))
     })()?;
 
@@ -76,6 +85,9 @@ fn reader_loop(shared: Arc<WinUsbHandle>, dev_tx: mpsc::Sender<Vec<u8>>) {
     let mut gone = 0u32;
 
     loop {
+        if !shared.is_alive() {
+            break;
+        }
         let mut transferred = 0u32;
         let ok = unsafe {
             WinUsb_ReadPipe(
@@ -122,6 +134,7 @@ fn reader_loop(shared: Arc<WinUsbHandle>, dev_tx: mpsc::Sender<Vec<u8>>) {
                 gone += 1;
                 if gone >= GONE_RETRIES {
                     debug!("usb bulk-in: device gone after {gone} retries");
+                    shared.mark_dead();
                     break;
                 }
                 std::thread::sleep(GONE_BACKOFF);
@@ -132,6 +145,7 @@ fn reader_loop(shared: Arc<WinUsbHandle>, dev_tx: mpsc::Sender<Vec<u8>>) {
             }
         }
     }
+    shared.mark_dead();
 }
 
 /// Bulk-OUT writer thread: pumps actor → device byte stream.
@@ -142,14 +156,19 @@ fn writer_loop(shared: Arc<WinUsbHandle>, max_packet: usize, to_dev_rx: mpsc::Re
         }
         if let Err(e) = write_bulk_chunked(&shared, max_packet, &bytes) {
             debug!("usb bulk-out error {e}; tearing down connection");
+            shared.mark_dead();
             return;
         }
     }
+    shared.mark_dead();
 }
 
 /// Write `data` in `max_packet`-sized chunks, appending a ZLP when the total
 /// length is a non-zero multiple of `max_packet` (ADB requirement).
 fn write_bulk_chunked(shared: &WinUsbHandle, max_packet: usize, data: &[u8]) -> Result<()> {
+    if !shared.is_alive() {
+        bail!("USB transport closed");
+    }
     let mps = max_packet.max(1);
     let mut offset = 0usize;
     while offset < data.len() {
