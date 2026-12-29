@@ -6,9 +6,9 @@ use crate::error::Result;
 use std::fs::File;
 use std::io::{Read, Write};
 
-use crate::protocol::lz4::FrameDecoder;
 use crate::protocol::push::{SYNC_DATA_MAX, SYNC_FLAG_LZ4};
 use crate::protocol::sync::{sync_read_exact, sync_read_header, sync_write};
+use fs_toolkit::compress::lz4_stream::FrameDecoder;
 
 /// `sendrecv_v2` pull: `RCV2 <path>` + `RCV2 <flags>`, then the same DATA/DONE
 /// stream as v1 (the device-side chunk size stays 64 KiB).
@@ -126,7 +126,7 @@ mod tests {
     /// Wire-level `-z lz4` pull: RCV2 flags, DATA slicing, decompression.
     #[test]
     fn pull_v2_lz4_wire_roundtrip() {
-        use crate::protocol::lz4::FrameEncoder;
+        use fs_toolkit::compress::lz4_stream::FrameEncoder;
 
         let dir = std::env::temp_dir().join("adb-rs-lz4-pull");
         std::fs::create_dir_all(&dir).unwrap();

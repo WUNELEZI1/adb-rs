@@ -30,6 +30,9 @@ sha1 = "0.11"
 # RNG (RSA key generation / signature blinding). 0.10 is stable.
 rand = "0.10"
 
+# Shared Android filesystem/image/compression toolkit (local sibling checkout).
+fs-toolkit = { path = "../fs_toolkit-rs" }
+
 # --- Cryptographic primitives for wireless pairing (`pair`) ---
 # All pure-Rust implementations: no C toolchain dependency. Algorithms themselves are not reimplemented (same reasoning as RSA).
 # SHA-256/384/512: TLS 1.3 key schedule and SPAKE2 password derivation.

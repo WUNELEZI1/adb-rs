@@ -8,6 +8,7 @@ version = "0.1.1"
 dependencies = [
  "crypto-bigint",
  "curve25519-dalek",
+ "fs-toolkit",
  "nusb",
  "pkcs1",
  "pkcs8",
@@ -230,6 +231,54 @@ name = "fiat-crypto"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
+
+[[package]]
+name = "fs-toolkit"
+version = "0.1.0"
+dependencies = [
+ "fs-toolkit-archive",
+ "fs-toolkit-base",
+ "fs-toolkit-crypto",
+ "fs-toolkit-fs",
+ "fs-toolkit-image",
+]
+
+[[package]]
+name = "fs-toolkit-archive"
+version = "0.1.0"
+dependencies = [
+ "fs-toolkit-base",
+]
+
+[[package]]
+name = "fs-toolkit-base"
+version = "0.1.0"
+
+[[package]]
+name = "fs-toolkit-crypto"
+version = "0.1.0"
+dependencies = [
+ "fs-toolkit-base",
+]
+
+[[package]]
+name = "fs-toolkit-fs"
+version = "0.1.0"
+dependencies = [
+ "fs-toolkit-archive",
+ "fs-toolkit-base",
+ "fs-toolkit-crypto",
+ "fs-toolkit-image",
+]
+
+[[package]]
+name = "fs-toolkit-image"
+version = "0.1.0"
+dependencies = [
+ "fs-toolkit-archive",
+ "fs-toolkit-base",
+ "fs-toolkit-crypto",
+]
 
 [[package]]
 name = "futures-core"

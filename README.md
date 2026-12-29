@@ -6,7 +6,7 @@
 [![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64%20%C2%B7%20Linux%20%C2%B7%20macOS-blue.svg)](#requirements)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#dependencies)
+[![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20%2B%20fs-toolkit-blue.svg)](#dependencies)
 [![Tests](https://img.shields.io/badge/tests-143%20passing-success.svg)](#testing)
 
 **Languages:** English · [简体中文](README.zh-CN.md) · [Русский](README.ru.md)
@@ -156,19 +156,20 @@ cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 
 ### Dependencies
 
-Eight crates, all pure-Rust cryptography (`rsa`, `pkcs1`, `pkcs8`, `crypto-bigint`, `sha1`,
-`sha2`, `curve25519-dalek`, `rand`) — no C toolchain, no OpenSSL, no async runtime. On Windows
-USB uses only the in-tree FFI; Linux/macOS additionally use the vendored pure-Rust `nusb` crate
-with its transitive dependencies. HMAC-SHA256, HKDF-SHA256 and AES-128-GCM are implemented
-in-tree (`src/crypto`) on top of the `sha2` primitive. Everything else (CLI parser, error layer,
-logging, hex, FFI, channels, protocol, LZ4) lives here too.
+Eight pure-Rust cryptography crates (`rsa`, `pkcs1`, `pkcs8`, `crypto-bigint`, `sha1`,
+`sha2`, `curve25519-dalek`, `rand`) — no C toolchain, no OpenSSL, no async runtime — plus the
+shared sibling [fs_toolkit-rs](https://github.com/WUNELEZI1/fs_toolkit-rs) crate for LZ4
+streaming compression. On Windows USB uses only the in-tree FFI; Linux/macOS additionally use
+the vendored pure-Rust `nusb` crate with its transitive dependencies. HMAC-SHA256, HKDF-SHA256
+and AES-128-GCM are implemented in-tree (`src/crypto`) on top of the `sha2` primitive.
+Everything else (CLI parser, error layer, logging, hex, FFI, channels, ADB protocol) lives here.
 
 ## Testing
 
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 143 tests (125 unit + 11 e2e + 7 features)
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 134 tests (116 unit + 11 e2e + 7 features)
 ```
 
 `tests/e2e.rs` drives the compiled binary against `scripts/fake-adbd.py`, a small Python stub

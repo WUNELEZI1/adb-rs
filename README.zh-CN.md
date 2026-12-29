@@ -6,7 +6,7 @@
 [![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64%20%C2%B7%20Linux%20%C2%B7%20macOS-blue.svg)](#环境要求)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#依赖)
+[![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20%2B%20fs-toolkit-blue.svg)](#依赖)
 
 **语言：** [English](README.md) · 简体中文 · [Русский](README.ru.md)
 
@@ -150,17 +150,18 @@ cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 
 ### 依赖
 
-仅 8 个纯 Rust 密码学 crate（`rsa`、`pkcs1`、`pkcs8`、`crypto-bigint`、`sha1`、`sha2`、
-`curve25519-dalek`、`rand`）——无 C 工具链、无 OpenSSL、无异步运行时。HMAC-SHA256、
+8 个纯 Rust 密码学 crate（`rsa`、`pkcs1`、`pkcs8`、`crypto-bigint`、`sha1`、`sha2`、
+`curve25519-dalek`、`rand`）——无 C 工具链、无 OpenSSL、无异步运行时——以及用于 LZ4 流式压缩的
+同级共享 [fs_toolkit-rs](https://github.com/WUNELEZI1/fs_toolkit-rs)。HMAC-SHA256、
 HKDF-SHA256 与 AES-128-GCM 基于 `sha2` 在仓库内实现（`src/crypto`）。其余全部（CLI 解析、错误层、日志、
-hex、FFI、通道、协议、LZ4）也都在本仓库内实现。
+hex、FFI、通道、ADB 协议）在本仓库内实现。
 
 ## 测试
 
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 143 个用例（125 单测 + 11 端到端 + 7 新特性）
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 134 个用例（116 单测 + 11 端到端 + 7 新特性）
 ```
 
 `tests/e2e.rs` 用编译出的真实二进制驱动 `scripts/fake-adbd.py`——一个实现 CNXN、`sync:`（v1/v2、LZ4、ls_v2）

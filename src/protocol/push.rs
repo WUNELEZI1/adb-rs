@@ -152,7 +152,7 @@ fn push_v2<S: Read + Write + Unpin>(
 
     let mut file = File::open(local)?;
     if lz4 {
-        let mut enc = crate::protocol::lz4::FrameEncoder::new();
+        let mut enc = fs_toolkit::compress::lz4_stream::FrameEncoder::new();
         let mut wire = Vec::with_capacity(SYNC_DATA_V2_MAX + SYNC_DATA_MAX);
         wire.extend_from_slice(enc.header());
         let mut buf = vec![0u8; SYNC_DATA_V2_MAX];
@@ -415,7 +415,7 @@ mod tests {
     /// Wire-level `-z lz4` push: SND2 flags, frame slicing into DATA, DONE.
     #[test]
     fn push_v2_lz4_wire_roundtrip() {
-        use crate::protocol::lz4::FrameDecoder;
+        use fs_toolkit::compress::lz4_stream::FrameDecoder;
 
         let dir = std::env::temp_dir().join("adb-rs-lz4-push");
         std::fs::create_dir_all(&dir).unwrap();

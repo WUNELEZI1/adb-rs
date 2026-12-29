@@ -17,6 +17,10 @@ jobs:
       # (it passes the 64-char commit id as a ref). Use git clone instead.
       - name: Checkout
         run: git clone --depth 1 "https://github.com/${{ github.repository }}.git" .
+      - name: Checkout fs_toolkit-rs
+        run: |
+          git clone https://github.com/WUNELEZI1/fs_toolkit-rs.git ../fs_toolkit-rs
+          git -C ../fs_toolkit-rs checkout a51fb12a9364894dd46b3af7c60d1111dd88725d
 
       - name: Install nightly toolchain
         uses: dtolnay/rust-toolchain@nightly
@@ -38,6 +42,10 @@ jobs:
     steps:
       - name: Checkout
         run: git clone --depth 1 "https://github.com/${{ github.repository }}.git" .
+      - name: Checkout fs_toolkit-rs
+        run: |
+          git clone https://github.com/WUNELEZI1/fs_toolkit-rs.git ../fs_toolkit-rs
+          git -C ../fs_toolkit-rs checkout a51fb12a9364894dd46b3af7c60d1111dd88725d
 
       - name: Install nightly toolchain
         uses: dtolnay/rust-toolchain@nightly
@@ -60,6 +68,10 @@ jobs:
     steps:
       - name: Checkout
         run: git clone --depth 1 "https://github.com/${{ github.repository }}.git" .
+      - name: Checkout fs_toolkit-rs
+        run: |
+          git clone https://github.com/WUNELEZI1/fs_toolkit-rs.git ../fs_toolkit-rs
+          git -C ../fs_toolkit-rs checkout a51fb12a9364894dd46b3af7c60d1111dd88725d
 
       - name: Install nightly toolchain
         uses: dtolnay/rust-toolchain@nightly
@@ -92,6 +104,10 @@ jobs:
     steps:
       - name: Checkout
         run: git clone --depth 1 "https://github.com/${{ github.repository }}.git" .
+      - name: Checkout fs_toolkit-rs
+        run: |
+          git clone https://github.com/WUNELEZI1/fs_toolkit-rs.git ../fs_toolkit-rs
+          git -C ../fs_toolkit-rs checkout a51fb12a9364894dd46b3af7c60d1111dd88725d
 
       - name: Install nightly toolchain
         uses: dtolnay/rust-toolchain@nightly
@@ -117,6 +133,10 @@ jobs:
     steps:
       - name: Checkout
         run: git clone --depth 1 "https://github.com/${{ github.repository }}.git" .
+      - name: Checkout fs_toolkit-rs
+        run: |
+          git clone https://github.com/WUNELEZI1/fs_toolkit-rs.git ../fs_toolkit-rs
+          git -C ../fs_toolkit-rs checkout a51fb12a9364894dd46b3af7c60d1111dd88725d
 
       - name: Install nightly toolchain
         uses: dtolnay/rust-toolchain@nightly

@@ -71,7 +71,7 @@ pub fn features() -> &'static str {
     // we speak directly or a device service we proxy verbatim:
     //
     //   shell_v2 / stat_v2 / ls_v2 / sendrecv_v2   protocol implementations
-    //   sendrecv_v2_lz4                            in-tree LZ4 codec (src/protocol/lz4.rs)
+    //   sendrecv_v2_lz4                            LZ4 codec from fs_toolkit-rs
     //   cmd                                        `cmd:` service, proxied verbatim
     //   remount_shell                              `remount:` service, used by `adb remount`
     //   devraw                                     `raw` services, proxied verbatim

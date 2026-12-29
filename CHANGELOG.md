@@ -19,8 +19,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 - Protobuf wire codec implemented in-tree with no additional dependencies.
-- `nusb` is vendored for non-Windows targets; Windows builds remain dependency-identical
-  and use only the in-tree WinAPI/WinUSB FFI.
+- `nusb` is vendored for non-Windows targets; Windows builds keep the in-tree WinAPI/WinUSB
+  FFI and add no third-party registry crates.
+- LZ4 streaming compression now comes from the shared `fs_toolkit-rs` sibling crate; the
+  in-tree codec copy was removed. Wire format and CLI behavior are unchanged.
 
 ### Fixed
 - ADB AUTH signature encoding now matches the device-side RSA/SHA-1 verification

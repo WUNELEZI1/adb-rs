@@ -6,7 +6,7 @@
 [![Rust](https://img.shields.io/badge/rust-nightly-orange.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%7C%20x64%20%C2%B7%20Linux%20%C2%B7%20macOS-blue.svg)](#требования)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20crates-brightgreen.svg)](#зависимости)
+[![Dependencies](https://img.shields.io/badge/dependencies-8%20crypto%20%2B%20fs-toolkit-blue.svg)](#зависимости)
 
 **Языки:** [English](README.md) · [简体中文](README.zh-CN.md) · Русский
 
@@ -156,18 +156,18 @@ cargo +nightly build --release --target i686-pc-windows-gnu  --offline
 
 ### Зависимости
 
-Всего восемь crate'ов, только криптография на чистом Rust (`rsa`, `pkcs1`, `pkcs8`,
-`crypto-bigint`, `sha1`, `sha2`, `curve25519-dalek`, `rand`) — без C-тулчейна, OpenSSL и
-асинхронного рантайма. HMAC-SHA256, HKDF-SHA256 и AES-128-GCM реализованы в репозитории
-(`src/crypto`) поверх `sha2`. Всё остальное (разбор CLI, ошибки, логирование, hex, FFI, каналы, протокол)
-реализовано в этом репозитории.
+Восемь crate'ов криптографии на чистом Rust (`rsa`, `pkcs1`, `pkcs8`, `crypto-bigint`, `sha1`,
+`sha2`, `curve25519-dalek`, `rand`) — без C-тулчейна, OpenSSL и асинхронного рантайма — а также
+соседний [fs_toolkit-rs](https://github.com/WUNELEZI1/fs_toolkit-rs) для потокового LZ4.
+HMAC-SHA256, HKDF-SHA256 и AES-128-GCM реализованы в репозитории (`src/crypto`) поверх `sha2`.
+Всё остальное (разбор CLI, ошибки, логирование, hex, FFI, каналы, протокол ADB) реализовано здесь.
 
 ## Тестирование
 
 ```bash
 cargo +nightly fmt --all -- --check
 cargo +nightly clippy --target x86_64-pc-windows-gnu --all-targets --offline -- -D warnings
-cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 143 теста (125 юнит + 11 e2e + 7 features)
+cargo +nightly test   --target x86_64-unknown-linux-gnu --offline   # 134 теста (116 юнит + 11 e2e + 7 features)
 ```
 
 `tests/e2e.rs` запускает собранный бинарник против `scripts/fake-adbd.py` — небольшого
